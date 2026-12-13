@@ -108,19 +108,22 @@ function lempiras(c) {
   return signo + 'L ' + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 }
 
-/* Los precios de venta incluyen ISV. Tasas de ejemplo: exento o 15 %. */
-function desglose(rubro, lineas) {
-  let exento = 0;
-  let conImpuesto = 0;
-  for (const [i, n] of lineas) {
-    const p = rubro.productos[i];
-    if (p[6]) conImpuesto += p[1] * n;
-    else exento += p[1] * n;
-  }
+/* Los precios de venta incluyen ISV. Tasas de ejemplo: exento o 15 %.
+   Cada línea guarda nombre, precio y costo del momento, para que un cambio de precio no altere ventas viejas.
+   El descuento se reparte entre lo exento y lo gravado según su peso. */
+const brutoDe = lineas => lineas.reduce((s, l) => s + l.precio * l.n, 0);
+function desglose(lineas, descuento = 0) {
+  const subtotal = brutoDe(lineas);
+  const libre = brutoDe(lineas.filter(l => !l.isv));
+  const alLibre = subtotal ? Math.round(descuento * libre / subtotal) : 0;
+  const conImpuesto = subtotal - libre - (descuento - alLibre);
   const gravado = Math.round(conImpuesto / 1.15);
-  return {exento, gravado, isv: conImpuesto - gravado, total: exento + conImpuesto};
+  return {subtotal, descuento, exento: libre - alLibre, gravado, isv: conImpuesto - gravado, total: subtotal - descuento};
 }
-const numeroFactura = n => 'PRAC-' + String(n).padStart(6, '0');
+const serie = (letras, n) => letras + String(n).padStart(6, '0');
+const numeroFactura = n => serie('PRAC-', n);
+const numeroNota = n => serie('NC-PRAC-', n);
+const numeroCotizacion = n => serie('COT-', n);
 
 function crearNegocio(id) {
   const rubro = RUBROS[id];
@@ -130,17 +133,56 @@ function crearNegocio(id) {
   const entero = (n, max) => Number.isSafeInteger(n) && n > 0 && n <= max;
 
   function turnoNuevo(fondo) {
-    return {fondo, efectivo: fondo, contado: 0, fiado: 0, otros: 0, abonos: 0, compras: 0, costo: 0, mermas: 0, ventas: 0, arqueo: null, movimientos: []};
+    return {fondo, efectivo: fondo, contado: 0, fiado: 0, otros: 0, abonos: 0, compras: 0, gastos: 0, gastosCaja: 0, devoluciones: 0, devueltoCaja: 0, devueltoOtros: 0, costo: 0, mermas: 0, ventas: 0, arqueo: null, movimientos: []};
   }
   function inicial() {
     return {
+      /* nombre, precio, costo, existencia inicial, emoji, categoría, ISV, código, quitado */
+      productos: rubro.productos.map((p, i) => [...p, String(1001 + i), false]),
       existencias: rubro.productos.map(p => p[3]),
       factura: 0,
+      ventas: [],
+      notas: [],
+      cotizaciones: [],
+      esperas: [],
+      turnoEspera: 0,
       clientes: rubro.clientes.map(nombre => ({nombre, saldo: 0})),
       proveedores: [...rubro.proveedores],
       turnos: [turnoNuevo(rubro.fondo)],
       hechos: {venta: false, compra: false, fiado: false, abono: false, cierre: false}
     };
+  }
+
+  const limpio = (t, max) => String(t || '').trim().replace(/\s+/g, ' ').slice(0, max);
+  function foto(estado, [i, n]) {
+    const p = estado.productos[i];
+    exigir(p && entero(n, 999), 'Cantidad no válida.');
+    return {i, n, nombre: p[0], precio: p[1], costo: p[2], isv: p[6]};
+  }
+  function cuentaDe(estado, e) {
+    exigir(Array.isArray(e.lineas) && e.lineas.length > 0, 'Agrega al menos un producto.');
+    const lineas = e.lineas.map(l => foto(estado, l));
+    const descuento = e.descuento || 0;
+    exigir(descuento === 0 || entero(descuento, 99999999), 'Descuento no válido.');
+    exigir(descuento < brutoDe(lineas), 'El descuento tiene que ser menor que la cuenta.');
+    return {lineas, descuento, total: brutoDe(lineas) - descuento};
+  }
+  /* Cuánto se devuelve y por dónde sale: primero baja la deuda o sale de la gaveta; lo pagado con tarjeta vuelve por tarjeta. */
+  function calcularDevolucion(estado, venta, lineas) {
+    exigir(venta, 'No se encontró esa factura.');
+    exigir(Array.isArray(lineas) && lineas.length > 0, 'Elige qué te devuelven.');
+    const fotos = lineas.map(([k, n]) => {
+      const l = venta.lineas[k];
+      exigir(l && entero(n, l.n - venta.devueltas[k]), 'No se puede devolver más de lo que se vendió.');
+      return {...l, n, k};
+    });
+    const bruto = brutoDe(fotos);
+    const antes = venta.lineas.reduce((s, l, k) => s + l.precio * venta.devueltas[k], 0);
+    const monto = Math.round((antes + bruto) * venta.total / brutoDe(venta.lineas)) - venta.devuelto;
+    const deuda = venta.pago === 'fiado' ? Math.min(monto, estado.clientes[venta.clienteI].saldo) : 0;
+    const enEfectivo = venta.pago === 'tarjeta' || venta.pago === 'transferencia' ? 0
+      : venta.pago === 'mixto' ? Math.min(monto, venta.efectivo - venta.devueltoCaja) : monto - deuda;
+    return {fotos, bruto, monto, deuda, efectivo: enEfectivo, otros: monto - deuda - enEfectivo};
   }
 
   function aplicar(estado, e) {
@@ -151,6 +193,48 @@ function crearNegocio(id) {
       exigir(nombre.length >= 2 && nombre.length <= 40, 'El nombre debe tener entre 2 y 40 caracteres.');
       exigir(!estado.clientes.some(c => c.nombre.toLowerCase() === nombre.toLowerCase()), 'Ese cliente ya existe.');
       estado.clientes.push({nombre, saldo: 0});
+      return;
+    }
+    if (e.tipo === 'producto') {
+      const nombre = limpio(e.nombre, 60);
+      const codigo = limpio(e.codigo, 30);
+      const viejo = estado.productos[e.i];
+      exigir(nombre.length >= 2, 'Escribe el nombre del producto.');
+      exigir(entero(e.precio, 99999999), 'Escribe el precio de venta.');
+      exigir(Number.isSafeInteger(e.costo) && e.costo >= 0 && e.costo <= 99999999, 'Escribe cuánto te cuesta.');
+      const otros = estado.productos.filter(p => p !== viejo && !p[8]);
+      exigir(!otros.some(p => p[0].toLowerCase() === nombre.toLowerCase()), 'Ya tienes un producto con ese nombre.');
+      exigir(!codigo || !otros.some(p => p[7] === codigo), 'Ese código ya lo tiene otro producto.');
+      const ficha = [nombre, e.precio, e.costo, 0, limpio(e.emoji, 8) || '📦', limpio(e.categoria, 24) || 'Otros', e.isv ? 15 : 0, codigo, false];
+      if (viejo) estado.productos[e.i] = ficha;
+      else {
+        exigir(estado.productos.length < 100, 'La demo admite hasta 100 productos.');
+        exigir(Number.isSafeInteger(e.existencia) && e.existencia >= 0 && e.existencia <= 9999, 'Escribe cuántos tienes.');
+        estado.productos.push(ficha);
+        estado.existencias.push(e.existencia);
+      }
+      return;
+    }
+    if (e.tipo === 'quitar') {
+      exigir(estado.productos[e.i] && !estado.productos[e.i][8], 'Ese producto no existe.');
+      exigir(estado.productos.filter(p => !p[8]).length > 1, 'Deja al menos un producto.');
+      estado.productos[e.i][8] = true;
+      return;
+    }
+    if (e.tipo === 'cotizacion') {
+      const c = cuentaDe(estado, e);
+      estado.cotizaciones.push({...c, numero: estado.cotizaciones.length + 1, hora: e.hora, clienteI: estado.clientes[e.cliente] ? e.cliente : null,
+        cliente: estado.clientes[e.cliente]?.nombre || 'Consumidor final', factura: null});
+      return;
+    }
+    if (e.tipo === 'espera') {
+      cuentaDe(estado, {lineas: e.lineas});
+      estado.esperas.push({id: ++estado.turnoEspera, nombre: limpio(e.nombre, 30) || 'Cuenta ' + estado.turnoEspera, hora: e.hora, lineas: e.lineas.map(l => [...l]), rebaja: e.rebaja || null});
+      return;
+    }
+    if (e.tipo === 'retomar') {
+      exigir(estado.esperas.some(x => x.id === e.id), 'Esa cuenta ya no está en espera.');
+      estado.esperas = estado.esperas.filter(x => x.id !== e.id);
       return;
     }
     if (e.tipo === 'abrir') {
@@ -178,26 +262,59 @@ function crearNegocio(id) {
       estado.hechos.abono = true;
       return;
     }
-    exigir(['venta', 'compra', 'merma'].includes(e.tipo), 'Movimiento desconocido.');
-    exigir(Array.isArray(e.lineas) && e.lineas.length > 0, 'Agrega al menos un producto.');
-    let total = 0;
-    let costo = 0;
-    const partes = [];
-    for (const [i, n] of e.lineas) {
-      const p = rubro.productos[i];
-      exigir(p && entero(n, 999), 'Cantidad no válida.');
-      const sale = e.tipo !== 'compra';
-      exigir(!sale || n <= estado.existencias[i], 'Solo quedan ' + estado.existencias[i] + ' de ' + p[0] + '.');
-      estado.existencias[i] += sale ? -n : n;
-      total += (e.tipo === 'venta' ? p[1] : p[2]) * n;
-      costo += p[2] * n;
-      partes.push(n + ' × ' + p[0]);
+    if (e.tipo === 'gasto') {
+      const concepto = limpio(e.concepto, 40);
+      exigir(concepto, 'Escribe en qué gastaste.');
+      exigir(entero(e.monto, 99999999), 'Escribe cuánto gastaste.');
+      exigir(!e.deCaja || e.monto <= turno.efectivo, 'En la caja solo hay ' + lempiras(turno.efectivo) + '.');
+      turno.gastos += e.monto;
+      if (e.deCaja) { turno.gastosCaja += e.monto; turno.efectivo -= e.monto; }
+      turno.movimientos.push({hora: e.hora, tipo: 'Gasto', detalle: concepto + (e.deCaja ? ' · de la caja' : ' · pagado aparte'), total: e.monto, deCaja: Boolean(e.deCaja), concepto});
+      return;
     }
+    if (e.tipo === 'devolucion') {
+      const venta = estado.ventas[e.numero - 1];
+      const d = calcularDevolucion(estado, venta, e.lineas);
+      exigir(d.efectivo <= turno.efectivo, 'En la caja solo hay ' + lempiras(turno.efectivo) + ' para devolver.');
+      for (const l of d.fotos) {
+        venta.devueltas[l.k] += l.n;
+        if (!e.danado) { estado.existencias[l.i] += l.n; turno.costo -= l.costo * l.n; }
+      }
+      venta.devuelto += d.monto;
+      venta.devueltoCaja += d.efectivo;
+      if (d.deuda) estado.clientes[venta.clienteI].saldo -= d.deuda;
+      turno.devoluciones += d.monto;
+      turno.devueltoCaja += d.efectivo;
+      turno.efectivo -= d.efectivo;
+      turno.devueltoOtros += d.otros;
+      const nota = {numero: estado.notas.length + 1, hora: e.hora, factura: venta.numero, cliente: venta.cliente, lineas: d.fotos, descuento: d.bruto - d.monto, total: d.monto,
+        efectivo: d.efectivo, otros: d.otros, deuda: d.deuda, danado: Boolean(e.danado)};
+      estado.notas.push(nota);
+      turno.movimientos.push({hora: e.hora, tipo: 'Devolución', detalle: numeroFactura(venta.numero) + ' · ' + d.fotos.map(l => l.n + ' × ' + l.nombre).join(', '), total: d.monto, nota});
+      return;
+    }
+    exigir(['venta', 'compra', 'merma'].includes(e.tipo), 'Movimiento desconocido.');
+    const cotizacion = e.tipo === 'venta' && e.cotizacion ? estado.cotizaciones[e.cotizacion - 1] : null;
+    if (e.tipo === 'venta' && e.cotizacion) {
+      exigir(cotizacion && !cotizacion.factura, 'Esa cotización ya se vendió.');
+      e = {...e, lineas: cotizacion.lineas.map(l => [l.i, l.n])};
+    }
+    const cuenta = cotizacion || cuentaDe(estado, e.tipo === 'venta' ? e : {lineas: e.lineas});
+    const sale = e.tipo !== 'compra';
+    let costo = 0;
+    for (const l of cuenta.lineas) {
+      exigir(!sale || l.n <= estado.existencias[l.i], 'Solo quedan ' + estado.existencias[l.i] + ' de ' + l.nombre + '.');
+      estado.existencias[l.i] += sale ? -l.n : l.n;
+      costo += l.costo * l.n;
+    }
+    const total = e.tipo === 'venta' ? cuenta.total : costo;
+    const partes = cuenta.lineas.map(l => l.n + ' × ' + l.nombre);
     const detalle = partes.join(', ');
     if (e.tipo === 'venta') {
-      const venta = {hora: e.hora, numero: estado.factura + 1, total, pago: e.pago, lineas: e.lineas.map(l => [...l]), cliente: 'Consumidor final', recibido: total, referencia: String(e.referencia || '').slice(0, 30)};
+      const venta = {hora: e.hora, numero: estado.factura + 1, total, pago: e.pago, lineas: cuenta.lineas.map(l => ({...l})), descuento: cuenta.descuento, cliente: 'Consumidor final', clienteI: null, efectivo: 0, recibido: total,
+        devueltas: cuenta.lineas.map(() => 0), devuelto: 0, devueltoCaja: 0, referencia: String(e.referencia || '').slice(0, 30)};
       const cliente = estado.clientes[e.cliente];
-      if (cliente) venta.cliente = cliente.nombre;
+      if (cliente) { venta.cliente = cliente.nombre; venta.clienteI = e.cliente; }
       if (e.pago === 'fiado') {
         exigir(cliente, 'Para fiar, elige a quién.');
         cliente.saldo += total;
@@ -207,13 +324,24 @@ function crearNegocio(id) {
       } else if (e.pago === 'efectivo') {
         exigir(Number.isSafeInteger(e.recibido) && e.recibido >= total, 'El efectivo recibido no alcanza.');
         venta.recibido = e.recibido;
+        venta.efectivo = total;
         turno.contado += total;
         turno.efectivo += total;
+      } else if (e.pago === 'mixto') {
+        exigir(entero(e.efectivo, total - 1), 'La parte en efectivo tiene que ser menor que el total.');
+        exigir(e.resto === 'tarjeta' || e.resto === 'transferencia', 'Elige cómo paga el resto.');
+        venta.efectivo = e.efectivo;
+        venta.resto = e.resto;
+        turno.contado += e.efectivo;
+        turno.efectivo += e.efectivo;
+        turno.otros += total - e.efectivo;
       } else {
         exigir(e.pago === 'tarjeta' || e.pago === 'transferencia', 'Elige la forma de pago.');
         turno.otros += total;
       }
       estado.factura++;
+      estado.ventas.push(venta);
+      if (cotizacion) cotizacion.factura = venta.numero;
       turno.ventas++;
       turno.costo += costo;
       turno.movimientos.push({hora: e.hora, tipo: e.pago === 'fiado' ? 'Fiado' : 'Venta', detalle: e.pago === 'fiado' ? venta.cliente + ' · ' + detalle : detalle, total, venta});
@@ -256,6 +384,8 @@ function crearNegocio(id) {
     id, rubro, aviso,
     get estado() { return estado; },
     get turno() { return estado.turnos.at(-1); },
+    linea: (i, n) => foto(estado, [i, n]),
+    devolucion: (numero, lineas) => calcularDevolucion(estado, estado.ventas[numero - 1], lineas),
     registrar(evento) { guardar([...diario, {...evento, hora: Date.now()}]); },
     reiniciar() { guardar([]); }
   };
