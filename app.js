@@ -892,6 +892,7 @@ function caja() {
   const cerrado = t.arqueo !== null;
   monto.addEventListener('input', () => {
     const c = centavos(monto);
+    dif.classList.toggle('mal', !cerrado && !Number.isNaN(c) && c !== t.efectivo);
     dif.textContent = cerrado || Number.isNaN(c) ? '' : c === t.efectivo ? 'La caja cuadra.' : (c < t.efectivo ? 'Faltan ' : 'Sobran ') + lempiras(Math.abs(c - t.efectivo));
   });
   const form = el('form', {class: 'tarjeta formulario', onsubmit: e => {
@@ -944,12 +945,14 @@ function grafica(turno) {
 
 /* ---------- Armazón ---------- */
 const pantallas = {vender, mesas, ordenes, apartados, vencimientos, insumos, ventas, inventario, compras, gastos, fiado, caja, resumen};
+const MANUAL = {cafeteria: 'cafeterias', pulperia: 'pulperias', ferreteria: 'ferreterias', comedor: 'comedores', farmacia: 'farmacias', taller: 'talleres', boutique: 'boutiques'};
 function guia() {
   const h = negocio.estado.hechos;
   const pasos = [['venta', 'Cobra una venta', 'vender'], negocio.rubro.propio, ['fiado', 'Vende algo al fiado', 'vender'], ['abono', 'Recibe un abono', 'fiado'], ['compra', 'Compra mercadería', 'compras'], ['cierre', 'Cierra la caja', 'caja']];
   const listos = pasos.filter(p => h[p[0]]).length;
   return el('details', {class: 'guia', open: guiaAbierta, ontoggle: e => { guiaAbierta = e.target.open; }},
     el('summary', {}, el('strong', {}, 'Un día en ' + pasos.length + ' pasos'), ' · ' + listos + ' de ' + pasos.length),
+    el('a', {class: 'manual', href: 'manual-' + MANUAL[negocio.id] + '.html', target: '_blank', rel: 'noopener'}, 'Ver el manual con imágenes'),
     el('ol', {}, pasos.map(([k, t, v]) => el('li', {class: h[k] ? 'hecho' : ''}, el('a', {href: '#' + v}, t), h[k] ? el('span', {class: 'solo-lector'}, ' (hecho)') : null))),
     listos === pasos.length ? el('p', {class: 'final'}, '¿Te serviría en tu negocio? ', el('a', {href: 'contacto.html'}, 'Cuéntanos qué le falta.')) : null);
 }

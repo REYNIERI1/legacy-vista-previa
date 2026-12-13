@@ -544,3 +544,8 @@ details.guia{padding:4px 14px;margin-bottom:10px}
 @media (max-width:860px){.cuenta #cobrar{display:none}}
 .guia li{position:relative}
 .acciones>a:not(.boton),.pie nav a{min-height:44px;min-width:44px;display:inline-flex;align-items:center}
+.video{width:100%;max-width:960px;height:auto;display:block;margin:0 auto 14px;border-radius:22px;background:var(--noche);box-shadow:0 24px 60px #102b3f40}
+details.guia{position:relative}
+.guia .manual{display:inline-flex;align-items:center;min-height:44px;font-size:.9rem}
+@media (min-width:1000px){.guia .manual{position:absolute;right:48px;top:8px}}
+@media (max-width:860px){.sistema .barra button .largo{display:none!important}.sistema .barra button .corto{display:inline}}
