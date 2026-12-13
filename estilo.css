@@ -713,7 +713,7 @@ details.guia{position:relative}
 .asis-abrir svg{width:24px;height:24px;fill:none;stroke:var(--oro);stroke-width:2;stroke-linejoin:round}
 .con-asis .pie{padding-bottom:96px}
 .asis{position:fixed;right:18px;bottom:18px;z-index:12;width:400px;height:min(640px,100dvh - 36px);display:flex;flex-direction:column;background:#fff;border:1px solid var(--linea);border-radius:20px;overflow:hidden;box-shadow:0 24px 70px #07152155}
-.asis>header{display:flex;align-items:center;gap:6px;background:var(--petroleo);color:#e8eef2;padding:12px 10px 12px 18px}.asis>header>div{flex:1;min-width:0}
+.asis>header{display:flex;align-items:center;gap:4px;background:var(--petroleo);color:#e8eef2;padding:12px 8px 12px 14px}.asis>header>div{flex:1;min-width:0}
 .asis h2{color:#fff;font-size:1.08rem;margin:0}.asis>header p{margin:2px 0 0;font-size:.84rem}
 .asis>header button{background:transparent;border-color:transparent;color:#fff;width:44px;padding:0;font-size:1.15rem}.asis>header button:hover{background:#ffffff1f}
 .asis-charla{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:16px;display:flex;flex-direction:column;align-items:flex-start;gap:10px;background:var(--crema)}
@@ -721,10 +721,17 @@ details.guia{position:relative}
 .asis-globo{max-width:94%;background:#fff;border:1px solid var(--linea);border-radius:4px 16px 16px;padding:11px 14px;font-size:.96rem;line-height:1.5;overflow-wrap:anywhere}
 .asis-mio{align-self:flex-end;max-width:85%;background:var(--petroleo);border-color:var(--petroleo);color:#fff;border-radius:16px 4px 16px 16px}
 .asis-globo p{margin:0 0 .6em}.asis-globo ul,.asis-globo ol{margin:0 0 .6em;padding-left:1.25em}.asis-globo li{margin-bottom:.25em}.asis-globo>:last-child{margin-bottom:0}
-.asis-espera{color:var(--gris)}
+.asis-espera{display:flex;gap:5px;padding:16px}.asis-espera i{width:8px;height:8px;border-radius:50%;background:#7d8c96;animation:asis-punto 1.1s infinite}.asis-espera i:nth-of-type(2){animation-delay:.16s}.asis-espera i:nth-of-type(3){animation-delay:.32s}
+@keyframes asis-punto{0%,60%,100%{opacity:.35;transform:none}30%{opacity:1;transform:translateY(-4px)}}
+.asis-nuevo{animation:asis-entra .28s ease-out}.asis-nuevo>*{animation:asis-entra .4s ease-out backwards}.asis-nuevo>:nth-child(2){animation-delay:.22s}.asis-nuevo>:nth-child(3){animation-delay:.44s}.asis-nuevo>:nth-child(n+4){animation-delay:.6s}
+@keyframes asis-entra{from{opacity:0;transform:translateY(6px)}}
+.asis-cara{position:relative;flex:none;width:44px;height:44px;border-radius:50%;background:var(--oro);display:grid;place-items:center;margin-right:8px}.asis-cara svg{width:26px;height:26px;fill:none;stroke:var(--petroleo);stroke-width:3.4}.asis-cara::after{content:"";position:absolute;right:0;bottom:0;width:12px;height:12px;border-radius:50%;background:#3ecf8e;border:2px solid var(--petroleo)}
+.asis-atajos{display:grid;grid-template-columns:repeat(4,auto);gap:6px;padding:8px 10px;border-top:1px solid var(--linea)}.asis-atajos button{flex-direction:column;gap:2px;min-width:0;min-height:50px;padding:5px 2px;border-radius:12px;font-size:.8rem;white-space:nowrap}.asis-atajos svg{width:20px;height:20px;fill:none;stroke:var(--verde);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.asis-ocupado .asis-atajos button,.asis-ocupado form button,.asis form input:placeholder-shown+button{opacity:.5}
+@media (prefers-reduced-motion:reduce){.asis-espera i,.asis-nuevo,.asis-nuevo>*{animation:none}}
 .asis-fuente{display:block;margin-top:8px;padding-top:8px;border-top:1px dashed var(--linea);font-size:.82rem;line-height:1.4}
 .asis-chips{display:flex;flex-wrap:wrap;gap:8px;padding-top:2px}.asis-chips button{text-align:left;justify-content:flex-start;padding:8px 14px;border-radius:16px;font-size:.9rem;line-height:1.3;color:var(--verde);border-color:#9cc9c0}
-.asis form{display:flex;gap:8px;padding:10px 12px 4px;border-top:1px solid var(--linea)}.asis form input{flex:1;min-width:0;font-size:16px}.asis form button{width:50px;padding:0}
+.asis form{display:flex;gap:8px;padding:2px 10px 4px}.asis form input{flex:1;min-width:0;font-size:16px}.asis form button{width:50px;padding:0}
 .asis-pie{margin:0;padding:2px 14px 10px;font-size:.78rem;line-height:1.35;color:var(--gris);text-align:center}
 @media (max-width:560px){.asis{right:0;left:0;bottom:0;width:auto;height:min(94dvh,100dvh - 24px);border-radius:20px 20px 0 0}.asis-abierta{overflow:hidden}.asis-abrir{right:12px;bottom:12px}}
 @media print{.asis,.asis-abrir{display:none}}

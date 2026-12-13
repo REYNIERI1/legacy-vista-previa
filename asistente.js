@@ -92,6 +92,8 @@ const SABE=[{"id":"ley-nueva","p":"¿Qué dice la ley nueva?","v":["ley nueva","
 
   /* ---------- la ventana ---------- */
   const crear = (tipo, clase, texto) => { const n = document.createElement(tipo); if (clase) n.className = clase; if (texto) n.textContent = texto; return n; };
+  const ATAJOS = [['precio', 'Precios', 'M12 3v18M16.5 7.5c-.6-1.500-2.300-2.500-4.500-2.500-2.600 0-4.500 1.300-4.500 3.300 0 4.700 9.300 2.400 9.300 7.200 0 2.100-2 3.500-4.800 3.500-2.500 0-4.400-1.100-5-3'],
+    ['ley-nueva', 'Factura SAR', 'M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7'], ['probar', 'Probar', 'M7 4l12 8-12 8z'], ['contacto', 'Contacto', 'M5 4h4l2 5-2.500 1.500a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z']];
   const LLAVE = 'legacy.asistente';
   let charla = [];
   try { charla = JSON.parse(sessionStorage.getItem(LLAVE)) || []; } catch { /* sin almacenamiento: empieza de cero */ }
@@ -105,8 +107,9 @@ const SABE=[{"id":"ley-nueva","p":"¿Qué dice la ley nueva?","v":["ley nueva","
   const caja = crear('section', 'asis');
   caja.id = 'asis'; caja.hidden = true;
   caja.setAttribute('role', 'dialog'); caja.setAttribute('aria-labelledby', 'asis-titulo');
-  caja.innerHTML = `<header><div><h2 id="asis-titulo">Asistente de LEGACY</h2><p>La ley nueva y el sistema, con su fuente</p></div><button type="button" class="asis-cero" aria-label="Empezar otra conversación" title="Empezar otra">↺</button><button type="button" class="asis-cerrar" aria-label="Cerrar el asistente">✕</button></header>
+  caja.innerHTML = `<header><span class="asis-cara" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v13h9"/></svg></span><div><h2 id="asis-titulo">Asistente LEGACY</h2><p>En línea · ley nueva y sistema</p></div><button type="button" class="asis-cero" aria-label="Empezar otra conversación" title="Empezar otra">↺</button><button type="button" class="asis-cerrar" aria-label="Cerrar el asistente">✕</button></header>
 <div class="asis-charla" role="log" aria-live="polite" tabindex="0" aria-label="Conversación"></div>
+<nav class="asis-atajos" aria-label="Temas">${ATAJOS.map(([k, n, d]) => `<button type="button" data-tema="${k}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${n}</button>`).join('')}</nav>
 <form><label class="solo-lector" for="asis-texto">Escribe tu pregunta</label><input id="asis-texto" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="Escribe tu pregunta"><button class="principal" aria-label="Enviar">➤</button></form>
 <p class="asis-pie">Respuestas ${IA ? 'con IA' : 'automáticas'}, no asesoría tributaria. No escribas tu RTN ni claves.</p>`;
   document.body.append(abrir, caja);
@@ -134,7 +137,10 @@ const SABE=[{"id":"ley-nueva","p":"¿Qué dice la ley nueva?","v":["ley nueva","
     if (s.length) lista.append(chips(s));
     return n;
   };
-  const mostrar = n => { lista.scrollTop = Math.max(0, n.offsetTop - lista.offsetTop - 12); };
+  /* Deja a la vista la pregunta y el inicio de la respuesta; si no caben juntas, manda la respuesta. */
+  const mostrar = (n, antes) => { const cabe = antes && n.offsetTop + n.offsetHeight - antes.offsetTop + 24 < lista.clientHeight; lista.scrollTop = Math.max(0, (cabe ? antes : n).offsetTop - lista.offsetTop - 12); };
+  const pausa = ms => new Promise(r => setTimeout(r, ms));
+  const pensar = si => { ocupado = si; caja.classList.toggle('asis-ocupado', si); };
   const DE_ENTRADA = {precios: ['precio', 'planes', 'comprar', 'legacy-cai'], autoimpresor: ['hacerme-autoimpresor', 'sistema-cumple', 'cai', 'obligatoria'], 'factura-electronica': ['obligatoria', 'cuando-me-toca', 'requisitos-electronica', 'talonario-despues']};
   const saludo = () => pintar({de: 'ella', r: '<p>¡Hola! Pregúntame de la factura electrónica, del SAR o de cómo se usa el sistema.</p>', s: DE_ENTRADA[location.pathname.split('/').pop().replace('.html', '')] || ['obligatoria', 'hacerme-autoimpresor', 'que-es-legacy', 'precio']});
 
@@ -152,18 +158,18 @@ const SABE=[{"id":"ley-nueva","p":"¿Qué dice la ley nueva?","v":["ley nueva","
     /* RTN (14) e identidad (13): se tapan antes de mostrarlos, guardarlos o mandarlos. */
     const tapado = t.replace(/\d(?:[ -]?\d){12,}/g, '•••');
     const aviso = tapado !== t; t = tapado;
-    const mio = {de: 'yo', t}; charla.push(mio); pintar(mio);
+    const mio = {de: 'yo', t}; charla.push(mio); const suya = pintar(mio);
     let m = clave ? {id: clave, seguro: true} : responder(t);
     if (aviso) m = {r: '<p>Tapé un número largo que parecía un RTN o una identidad. Aquí no hace falta: escribe tu pregunta sin ese dato.</p>', s: m.id ? [m.id] : m.s, seguro: true};
-    else if (!m.seguro && IA) {
-      ocupado = true;
-      const espera = crear('div', 'asis-globo asis-espera', 'Pensando…'); lista.append(espera); mostrar(espera);
-      try { const r = await preguntarIA(t); if (r) m = {ia: r, s: []}; } catch { /* sin servidor: queda la respuesta de aquí */ }
-      espera.remove(); ocupado = false;
-    }
+    pensar(true);
+    const espera = crear('div', 'asis-globo asis-espera'); espera.innerHTML = '<span class="solo-lector">Escribiendo</span><i></i><i></i><i></i>';
+    lista.append(espera); lista.scrollTop = lista.scrollHeight;
+    if (!aviso && !m.seguro && IA) { try { const r = await preguntarIA(t); if (r) m = {ia: r, s: []}; } catch { /* sin servidor: queda la respuesta de aquí */ } }
+    else await pausa(900 + Math.min(1100, 2 * (m.r || deClave(m.id).r).length));   // un respiro, más largo si hay más que leer
+    espera.remove(); pensar(false);
     const suyo = {de: 'ella', ...m}; delete suyo.seguro;
     charla.push(suyo); guardar();
-    mostrar(pintar(suyo));
+    const n = pintar(suyo); n.classList.add('asis-nuevo'); mostrar(n, suya);
   }
   const ver = si => {
     caja.hidden = !si; abrir.hidden = si;
@@ -177,6 +183,7 @@ const SABE=[{"id":"ley-nueva","p":"¿Qué dice la ley nueva?","v":["ley nueva","
   abrir.addEventListener('click', () => ver(true));
   caja.querySelector('.asis-cerrar').addEventListener('click', () => ver(false));
   caja.querySelector('.asis-cero').addEventListener('click', () => { if (ocupado) return; charla = []; guardar(); lista.textContent = ''; saludo(); campo.focus(); });
+  caja.querySelectorAll('[data-tema]').forEach(b => b.addEventListener('click', () => decir(deClave(b.dataset.tema).p, b.dataset.tema)));
   caja.addEventListener('keydown', e => { if (e.key === 'Escape') ver(false); });
   caja.querySelector('form').addEventListener('submit', e => { e.preventDefault(); const t = campo.value; if (ocupado) return; campo.value = ''; decir(t); });
   document.querySelectorAll('[data-preguntar]').forEach(b => { b.hidden = false; b.addEventListener('click', () => ver(true)); });
