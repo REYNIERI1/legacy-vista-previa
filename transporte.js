@@ -35,6 +35,7 @@ const fecha = f => f ? f.split('-').reverse().join('/') : '—';
 /* Los viajes son de hoy en adelante; una fecha que ya estaba guardada se respeta. */
 const fechaPasada = (f, ...antes) => Boolean(f) && f < hoy() && !antes.includes(f);
 const desdeHoy = f => f && f < hoy() ? f : hoy();
+const AVISO_FACTURA = 'La factura no puede llevar una fecha anterior a hoy. Si solo anotas un pago de antes, elige «Sin factura».';
 const AVISO_FECHA = 'La fecha no puede ser anterior a hoy.';
 const dias = f => Math.round((Date.parse(f) - Date.parse(hoy())) / 86400000);
 const dinero = (c, m) => (c < 0 ? '−' : '') + (m === 'USD' ? 'USD ' : 'L ') + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -271,6 +272,7 @@ function registrarCobro(v) {
       exigir(m > 0 && m <= debe, 'El monto supera el saldo.');
       if (f.factura) {
         exigir(e.cai && e.siguiente, 'Primero completa CAI y numeración en Ajustes.');
+        exigir(f.fecha >= hoy(), AVISO_FACTURA);
         exigir(e.siguiente <= e.hasta, 'El talonario se terminó. Solicita uno nuevo.');
         exigir(!e.limite || f.fecha <= e.limite, 'La fecha pasa el límite de emisión del CAI (' + fecha(e.limite) + ').');
         numero = e.siguiente++;
@@ -297,6 +299,15 @@ function registrarCobro(v) {
     estado),
   el('footer', {}, boton('Cancelar', () => d.close()), guardarBoton));
   entrada.addEventListener('input', revisar);
+  /* Con factura, solo de hoy en adelante; sin factura se puede anotar un pago de días anteriores. */
+  const dia = form.elements.fecha, conFactura = form.elements.factura;
+  const revisarFecha = () => {
+    if (conFactura.value) dia.min = hoy(); else dia.removeAttribute('min');
+    dia.setCustomValidity(conFactura.value && dia.value && dia.value < hoy() ? AVISO_FACTURA : '');
+  };
+  dia.addEventListener('input', revisarFecha);
+  conFactura.addEventListener('change', revisarFecha);
+  revisarFecha();
   revisar();
   d.append(form);
   d.addEventListener('close', () => d.remove());
