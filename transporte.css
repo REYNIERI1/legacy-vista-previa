@@ -223,3 +223,5 @@ textarea{display:block;width:100%;font:inherit;font-weight:400;margin-top:3px;pa
 .mes.pagado{border-top-color:var(--verde)}.mes.pendiente{border-top-color:var(--oro)}.mes.vencido{border-top-color:var(--rojo)}.mes.vencido small{color:var(--rojo);font-weight:700}
 .mes.futuro,.mes.libre{background:#f8fafb}
 .enlace{border:0;background:transparent;color:var(--gris);min-height:36px}
+.datos>.ancho{grid-column:1/-1;margin:0}
+.datos .nota b{color:var(--tinta)}
