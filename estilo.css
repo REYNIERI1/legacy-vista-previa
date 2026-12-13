@@ -226,7 +226,7 @@ body{background:#fff}
 
 /* secciones */
 .titular{text-align:center;max-width:720px;margin:0 auto 38px}
-.titular h2{font-size:clamp(1.7rem,1.2rem + 2vw,2.7rem);margin:0}
+.titular h2{font-size:clamp(1.7rem,1.2rem + 2vw,2.7rem);margin:0}.titular h2+p{margin-top:.7em}
 .ceja{display:inline-block;text-transform:uppercase;letter-spacing:.16em;font-size:.76rem;font-weight:800;color:var(--verde);margin-bottom:10px}
 .foto{position:relative;display:block;border-radius:22px;overflow:hidden;color:#fff;text-decoration:none;min-height:340px;box-shadow:var(--sombra);isolation:isolate}
 .foto img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2}
@@ -686,31 +686,21 @@ details.guia{position:relative}
 .cuenta li>:last-child:not(:first-child){white-space:nowrap}.cuenta li>span:first-child{hyphens:auto;overflow-wrap:break-word}
 @media (min-width:421px){.cuenta .paso{gap:3px}}
 
-/* ===== Precios ===== */
-.franja.precios{padding-top:clamp(34px,5vw,58px)}.precios .titular{max-width:760px;margin-bottom:48px}.precios h1{margin-bottom:.25em}
-.periodo:not(.vivo){visibility:hidden}.periodo{display:inline-flex;gap:4px;margin:8px auto 0;padding:5px;background:#fff;border:1px solid var(--linea);border-radius:99px}.periodo button{border:0;border-radius:99px;background:none;padding-inline:18px;white-space:nowrap}.periodo button[aria-pressed=true]{background:var(--petroleo);color:#fff}.periodo b{font-size:.78rem;background:var(--oro);color:var(--noche);border-radius:99px;padding:2px 10px;margin-left:4px}
-.planes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
-.plan{position:relative;background:var(--papel);border:1px solid var(--linea);border-radius:26px;padding:30px 28px;box-shadow:var(--sombra)}
-.plan h2{font-size:1.5rem;margin:0 0 4px}.plan .para{color:var(--gris);min-height:3.2em;margin:0 0 14px}
-.monto{margin:0;display:flex;align-items:baseline;gap:8px;white-space:nowrap}.monto strong{font-size:clamp(2.3rem,1.6rem + 1.6vw,3rem);line-height:1.1;letter-spacing:-.03em;color:var(--petroleo);font-variant-numeric:tabular-nums}.monto span{color:var(--gris)}
-.dia{color:var(--verde);font-weight:700;font-size:.92rem;margin:4px 0 18px}
-.plan .boton{width:100%}
-.tamano{margin:18px 0 0;padding:10px 0;border-block:1px solid var(--linea);font-weight:700;color:var(--petroleo);font-size:.95rem}.abre{margin:14px 0 4px;font-size:.9rem;color:var(--gris)}
-.plan ul{list-style:none;margin:0;padding:0}.plan li{display:flex;gap:10px;padding:6px 0;align-items:flex-start}.plan li .ico{margin-top:2px}
-.pronto .ico{stroke:#a37d0d}.plan .pronto{color:var(--gris)}
-.estrella{background:radial-gradient(420px 260px at 100% 0,#d4af3733,transparent),var(--noche);border-color:var(--noche);color:#e8eef2;box-shadow:0 30px 60px #102b3f40;margin-block:-14px;padding-block:44px}
-.estrella h2,.estrella .monto strong,.estrella .tamano{color:#fff}.estrella .para,.estrella .monto span,.estrella .abre,.estrella .pronto{color:#b9cbd6}.estrella .dia{color:var(--oro-suave)}.estrella .tamano{border-color:#ffffff2b}
-.estrella .ico{stroke:#5fd3b3}.estrella .pronto .ico{stroke:var(--oro)}
-.cinta{position:absolute;top:0;left:50%;transform:translate(-50%,-50%);margin:0;background:var(--oro);color:var(--noche);font-weight:800;font-size:.82rem;border-radius:99px;padding:5px 16px;white-space:nowrap}
-.leyenda{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 26px;margin:38px 0 0;font-size:.92rem;color:var(--gris)}.leyenda span{display:inline-flex;align-items:center;gap:8px}
-.todo{margin-top:30px}.todo>summary{width:max-content;max-width:100%;margin:0 auto;font-weight:700;color:var(--verde);cursor:pointer;padding:12px 16px;min-height:44px}
-.compara-planes{margin-top:12px}.compara-planes table{width:100%;border-collapse:collapse;table-layout:fixed}.compara-planes :is(td,thead th:not(:first-child)){text-align:center}.compara-planes tbody th{font-weight:500;text-align:left}
-.compara-planes :is(th,td):nth-child(3){background:var(--verde-suave);font-weight:700}
-@media (max-width:860px){.planes{grid-template-columns:minmax(0,1fr);max-width:480px;margin-inline:auto;gap:26px}.estrella{margin-block:0;padding-block:34px 30px}.plan .para{min-height:0}}
-@media (max-width:620px){
-.compara-planes thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.compara-planes :is(table,tbody){display:block}
-.compara-planes tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:2px solid var(--linea);padding:10px 6px}.compara-planes tbody th{grid-column:1/-1;border:0;padding:4px 8px;font-weight:700}
-.compara-planes td{display:block;border:0;padding:6px 4px;border-radius:8px;font-size:.92rem}.compara-planes td::before{content:attr(data-t);display:block;font-size:.72rem;font-weight:400;color:var(--gris)}
-}
-@media (max-width:360px){.periodo button{padding-inline:11px;font-size:.92rem}.periodo b{padding-inline:7px;margin-left:2px}}
-.compara-planes th .ico{width:17px;height:17px;vertical-align:-3px;margin-left:4px}
+/* ===== Precios: una factura por plan ===== */
+.franja.precios{padding-block:clamp(30px,4.5vw,56px)}.precios .titular{max-width:760px;margin-bottom:44px}.precios .titular h1{margin-bottom:.25em}.precios .titular p{margin-bottom:1em}
+.junto{display:inline-flex;text-align:left;cursor:pointer;background:#fff;border:1px solid var(--linea);border-radius:99px;padding:4px 8px 4px 18px}.junto b{background:var(--oro-suave);color:#4c3b05;border-radius:99px;padding:5px 14px;font-size:.88rem;white-space:nowrap}
+.planes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 26px}
+.plan{position:relative;display:grid;grid-row:span 5;grid-template-rows:subgrid;background:#fff;padding:26px 26px 22px;border-top:7px solid var(--petroleo);border-radius:12px 12px 0 0;filter:drop-shadow(0 18px 26px #102b3f24)}
+.plan::after{content:"";position:absolute;inset:100% 0 auto;height:10px;background:linear-gradient(135deg,#fff 50%,transparent 0) 0 0/20px 10px repeat-x,linear-gradient(225deg,#fff 50%,transparent 0) 0 0/20px 10px repeat-x}
+.plan>header{text-align:center}.plan h2{font-size:1.3rem;letter-spacing:.12em;text-transform:uppercase;margin:0 0 4px}.plan>header p{margin:0 0 14px;color:var(--gris);text-wrap:balance}
+.cobro-plan{text-align:center;border-block:1px dashed #8d99a1;padding:14px 0 20px}.cobro-plan .boton{display:flex;margin-top:14px}
+.monto{display:flex;justify-content:center;align-items:baseline;gap:8px;margin:0;white-space:nowrap}.monto strong{font-size:clamp(2.4rem,1.5rem + 1.9vw,3.1rem);line-height:1.1;letter-spacing:-.03em;color:var(--petroleo);font-variant-numeric:tabular-nums}.monto span{color:var(--gris)}
+.al-dia{font-weight:700;font-size:.92rem;color:var(--verde);margin:2px 0 0}
+.plan dl{margin:0;padding:12px 0;border-bottom:1px dashed #8d99a1}.plan dl div{display:flex;align-items:baseline;gap:8px;padding:4px 0}.plan dl div::before{content:"";order:1;flex:1;border-bottom:2px dotted #b9c2c8}.plan dt{color:var(--gris)}.plan dd{order:2;margin:0;font-weight:800;color:var(--petroleo)}
+.cubre{display:flex;flex-direction:column;padding-top:16px}.cubre h3{font-size:.98rem;margin:0 0 6px}.cubre ul{list-style:none;margin:0;padding:0}.cubre li{display:flex;gap:10px;padding:5px 0;align-items:flex-start;line-height:1.4}.cubre li span{text-wrap:balance}.cubre .ico{width:20px;height:20px;margin-top:1px}
+.hereda{flex:1;display:grid;align-content:center;text-align:center;text-wrap:balance;margin:2px 0 0;padding:16px;border-radius:12px;background:var(--verde-suave);font-size:.95rem;line-height:1.55}.hereda b{color:var(--petroleo);font-size:1.1rem;margin-bottom:4px}
+.viene .ico{stroke:#a37d0d}
+.estrella{border-top-color:var(--oro)}
+.timbre{position:absolute;top:-24px;right:16px;margin:0;transform:rotate(-4deg);background:#fff;color:var(--verde);border:2px solid;border-radius:8px;padding:3px 12px;font-size:.78rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+@media (max-width:960px){.planes{grid-template-columns:minmax(0,480px);justify-content:center;gap:0}.plan{grid-row:auto;grid-template-rows:none;margin-bottom:50px}.plan:last-child{margin-bottom:0}}
+@media (max-width:380px){.plan{padding-inline:18px}.junto{padding-left:12px}.junto b{padding-inline:10px;font-size:.82rem}}
