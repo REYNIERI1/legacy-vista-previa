@@ -1,0 +1,837 @@
+'use strict';
+/* Transporte: cotizar, cobrar, ver la factura de muestra y saber cuánto se ganó.
+   Sirve como demo pública (sesión de 1 hora) y como módulo local. No emite documentos fiscales. */
+
+const DEMO = document.body.dataset.demo === 'si';
+const CLAVE = DEMO ? 'legacy.demo.transporte' : 'legacy.transporte.v2';
+const almacen = () => DEMO ? sessionStorage : localStorage;
+const HORA = 60 * 60 * 1000;
+const ESTADOS = {cotizado: 'Cotizado', confirmado: 'Confirmado', realizado: 'Realizado', anulado: 'Anulado'};
+/* Transporte terrestre de pasajeros: exento por el art. 15 d) de la Ley del ISV (Decreto 37-2017 y Acuerdo 424-2018). */
+const IMPUESTOS = {exento: 'Exento', gravado: 'ISV 15 % incluido', sin: 'Sin desglosar'};
+const app = document.getElementById('app');
+let db = null;
+let filtro = 'todos';
+let categoria = 'Todos';
+let busqueda = '';
+let viajeNuevo = null;
+
+/* ---------- Utilidades ---------- */
+function el(tag, attrs = {}, ...hijos) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (k === 'value') n.value = v;
+    else if (v === true) n.setAttribute(k, '');
+    else if (v !== false && v !== null && v !== undefined) n.setAttribute(k, v);
+  }
+  for (const h of hijos.flat(Infinity)) if (h !== null && h !== undefined && h !== false) n.append(h);
+  return n;
+}
+const boton = (texto, accion, attrs = {}) => el('button', {type: 'button', onclick: accion, ...attrs}, texto);
+const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const hoy = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const fecha = f => f ? f.split('-').reverse().join('/') : '—';
+const dias = f => Math.round((Date.parse(f) - Date.parse(hoy())) / 86400000);
+const dinero = (c, m) => (c < 0 ? '−' : '') + (m === 'USD' ? 'USD ' : 'L ') + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const aCentavos = v => Math.round(Number(v || 0) * 100);
+const emisorDe = id => db.emisores.find(e => e.id === id);
+const clienteDe = id => db.clientes.find(c => c.id === id) || {nombre: '(sin cliente)'};
+function codigoCliente(nombre) {
+  const letras = nombre.normalize('NFD').replace(/[^A-Za-z\s]/g, '').trim().split(/\s+/).map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'X';
+  const mayor = Math.max(0, ...db.clientes.map(c => Number(c.codigo?.match(/CL(\d+)$/)?.[1]) || 0));
+  return letras + '-CL' + String(mayor + 1).padStart(3, '0');
+}
+const facturaNum = (e, n) => e.prefijo + String(n).padStart(8, '0');
+
+function enLetras(centavos, moneda) {
+  const u = ['', 'un', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinte', 'veintiún', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve'];
+  const d = ['', '', '', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+  const c = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+  const cientos = n => {
+    if (n === 100) return 'cien';
+    const r = n % 100;
+    return [c[Math.floor(n / 100)], r < 30 ? u[r] : d[Math.floor(r / 10)] + (r % 10 ? ' y ' + u[r % 10] : '')].filter(Boolean).join(' ');
+  };
+  const numero = n => {
+    if (!n) return 'cero';
+    const millones = Math.floor(n / 1e6), miles = Math.floor(n / 1000) % 1000, resto = n % 1000;
+    return [millones ? (millones === 1 ? 'un millón' : cientos(millones) + ' millones') : '',
+      miles ? (miles === 1 ? 'mil' : cientos(miles) + ' mil') : '', cientos(resto)].filter(Boolean).join(' ');
+  };
+  const entero = Math.floor(centavos / 100), resto = centavos % 100;
+  const nombres = moneda === 'USD' ? ['dólar estadounidense', 'dólares estadounidenses'] : ['lempira', 'lempiras'];
+  const de = entero >= 1e6 && entero % 1e6 === 0 ? 'de ' : '';
+  const texto = numero(entero) + ' ' + de + nombres[entero === 1 ? 0 : 1] + (resto ? ' con ' + String(resto).padStart(2, '0') + '/100' : entero === 1 ? ' exacto' : ' exactos');
+  return texto[0].toUpperCase() + texto.slice(1) + ' (' + dinero(centavos, moneda) + ')';
+}
+
+/* ---------- Cuentas de un viaje ---------- */
+const cobrado = v => v.cobros.reduce((s, c) => s + (c.anulado ? 0 : c.monto), 0);
+const saldo = v => v.estado === 'anulado' ? 0 : v.precio - cobrado(v);
+const gastos = v => v.gastos.reduce((s, g) => s + g.monto, 0);
+/* Ganancia en lempiras; null si el viaje es en dólares y falta la tasa. */
+const ganancia = v => v.moneda === 'USD' ? (v.tasa ? Math.round(v.precio * v.tasa) - gastos(v) : null) : v.precio - gastos(v);
+const porMoneda = (lista, f) => {
+  const t = {};
+  for (const v of lista) { const n = f(v); if (n) t[v.moneda] = (t[v.moneda] || 0) + n; }
+  return Object.entries(t).map(([m, n]) => dinero(n, m)).join(' + ') || 'L 0.00';
+};
+
+/* ---------- Contratos mensuales ----------
+   Cada mes es un viaje más (con `contrato` y `mes`): así cobros, facturas, gastos y resumen son los mismos. */
+const nombreMes = (m, corto) => new Date(m + '-15T12:00').toLocaleDateString('es-HN', {month: corto ? 'short' : 'long', year: 'numeric'}).replace(' de ', ' ');
+function mesesEntre(a, b) {
+  const salen = [];
+  for (let [y, m] = a.split('-').map(Number); salen.length < 36; m === 12 ? (y++, m = 1) : m++) {
+    const x = y + '-' + String(m).padStart(2, '0');
+    if (x > b) break;
+    salen.push(x);
+  }
+  return salen;
+}
+const contratoDe = id => db.contratos.find(k => k.id === id);
+const mesesDe = k => db.viajes.filter(v => v.contrato === k.id);
+const datosMes = k => ({emisor: k.emisor, cliente: k.cliente, servicio: k.servicio, origen: k.origen, destino: k.destino, pasajeros: k.pasajeros, conductor: k.conductor, vehiculo: k.vehiculo, impuesto: k.impuesto, precio: k.precio});
+function cargoDelMes(k, mes) {
+  let v = mesesDe(k).find(x => x.mes === mes);
+  if (!v) {
+    v = {id: nuevoId(), numero: k.numero, contrato: k.id, mes, fecha: mes + '-01', ida: true, moneda: 'HNL', anticipo: 0, estado: 'confirmado', gastos: [], cobros: [], ...datosMes(k)};
+    db.viajes.push(v);
+  }
+  return v;
+}
+/* Al empezar cada mes aparece solo lo que toca cobrar. */
+function generarMeses() {
+  const mes = hoy().slice(0, 7);
+  for (const k of db.contratos) if (k.activo) for (const m of mesesEntre(k.inicio, k.fin)) if (m <= mes) cargoDelMes(k, m);
+}
+const vencido = v => Boolean(v.mes) && saldo(v) > 0 && hoy() > v.mes + '-' + String(contratoDe(v.contrato)?.dia || 30).padStart(2, '0');
+
+/* ---------- Guardar ---------- */
+function guardar() {
+  try { almacen().setItem(CLAVE, JSON.stringify(db)); return true; }
+  catch { decir('No se pudo guardar. Descarga un respaldo ahora.', true); return false; }
+}
+function decir(texto, mal) {
+  document.getElementById('mensaje')?.remove();
+  const n = el('div', {id: 'mensaje', role: 'status', class: mal ? 'mal' : ''}, texto);
+  (document.querySelector('dialog[open]') || document.body).append(n);
+  setTimeout(() => n.remove(), 4500);
+}
+let audio = null;
+const conSonido = () => { try { return sessionStorage.getItem('legacy.sonido') !== 'no'; } catch { return true; } };
+function campana() {
+  if (!conSonido()) return;
+  try {
+    audio ||= new AudioContext();
+    audio.resume();
+    const t = audio.currentTime;
+    for (const [frecuencia, volumen] of [[1318, .16], [1976, .08], [2637, .04]]) {
+      const tono = audio.createOscillator(), nivel = audio.createGain();
+      tono.frequency.value = frecuencia;
+      nivel.gain.setValueAtTime(volumen, t);
+      nivel.gain.exponentialRampToValueAtTime(.0001, t + .55);
+      tono.connect(nivel).connect(audio.destination);
+      tono.start(t);
+      tono.stop(t + .6);
+    }
+  } catch { /* sin audio en este equipo */ }
+}
+const PASOS = [['cotiza', 'Arma un viaje'], ['cobra', 'Cobra el anticipo'], ['factura', 'Mira la factura'], ['gasto', 'Anota un gasto'], ['saldo', 'Cobra el saldo']];
+const marcar = paso => { (db.hechos ||= {})[paso] = true; };
+function guia() {
+  if (!DEMO) return null;
+  const hechos = db.hechos || {};
+  const ultimo = db.viajes.filter(v => v.estado !== 'anulado' && !v.mes).at(-1);
+  const n = PASOS.filter(([k]) => hechos[k]).length;
+  return el('section', {class: 'guia', 'aria-label': 'Recorrido sugerido'},
+    el('p', {}, el('strong', {}, 'Un viaje en 5 pasos'), ' · ' + n + ' de 5'),
+    el('ol', {}, PASOS.map(([k, t]) => el('li', {class: hechos[k] ? 'hecho' : ''}, el('a', {href: k === 'cotiza' || !ultimo ? '#nuevo' : '#viaje/' + ultimo.id}, t)))));
+}
+const valido = d => d && Array.isArray(d.emisores) && d.emisores.length && Array.isArray(d.clientes) && Array.isArray(d.viajes);
+
+/* ---------- Formularios ---------- */
+function campo(etiqueta, nombre, valor, attrs = {}) {
+  return el('label', {class: attrs.ancho ? 'ancho' : ''}, etiqueta, el('input', {name: nombre, value: valor ?? '', ...attrs, ancho: null}));
+}
+function lista(etiqueta, nombre, valor, opciones) {
+  const s = el('select', {name: nombre}, opciones.map(([v, t]) => el('option', {value: v}, t)));
+  s.value = valor;
+  return el('label', {}, etiqueta, s);
+}
+function dialogo(titulo, campos, alGuardar, texto = 'Guardar') {
+  const d = el('dialog', {'aria-label': titulo});
+  const form = el('form', {onsubmit: e => {
+    e.preventDefault();
+    try { alGuardar(Object.fromEntries(new FormData(form))); }
+    catch (err) { decir(err.message, true); return; }
+    if (guardar()) { d.close(); pintar(); }
+  }}, el('h2', {}, titulo), el('div', {class: 'rejilla'}, campos),
+  el('div', {class: 'acciones'}, el('button', {type: 'submit', class: 'principal'}, texto), boton('Cancelar', () => d.close())));
+  d.append(form);
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+const exigir = (ok, mensaje) => { if (!ok) throw new Error(mensaje); };
+
+function editarCliente(c, alCrear) {
+  dialogo(c ? 'Editar cliente' : 'Nuevo cliente', [
+    campo('Nombre o empresa', 'nombre', c?.nombre, {required: true, ancho: true}),
+    campo('RTN', 'rtn', c?.rtn), campo('Teléfono (con 504)', 'telefono', c?.telefono, {inputmode: 'tel'}),
+    campo('Dirección según su RTN', 'direccion', c?.direccion, {ancho: true}), campo('Persona de contacto', 'contacto', c?.contacto)
+  ], f => {
+    if (c) return Object.assign(c, f);
+    const nuevo = {id: nuevoId(), codigo: codigoCliente(f.nombre), ...f};
+    db.clientes.push(nuevo);
+    alCrear?.(nuevo);
+  });
+}
+
+function crearViaje(datos) {
+  const e = emisorDe(datos.emisor);
+  const viaje = {id: nuevoId(), numero: numeroViaje(e), fecha: hoy(), estado: 'cotizado', gastos: [], cobros: [], ...datos};
+  e.cotizacion++;
+  db.viajes.push(viaje);
+  marcar('cotiza');
+  return viaje;
+}
+const numeroViaje = e => e.sigla + '-TRP-' + String(e.cotizacion).padStart(4, '0');
+
+function editarViaje(v) {
+  const nuevo = !v;
+  const base = v || {emisor: filtro === 'todos' ? db.emisores[0].id : filtro, cliente: '', fecha: hoy(), moneda: 'USD', precio: 0, anticipo: 50, pasajeros: 1, origen: '', destino: '', ida: true};
+  dialogo(nuevo ? 'Nueva cotización' : 'Editar ' + v.numero, [
+    lista('Factura a nombre de', 'emisor', base.emisor, db.emisores.map(e => [e.id, e.nombre])),
+    lista('Cliente', 'cliente', base.cliente, [['', '— nuevo cliente —'], ...db.clientes.map(c => [c.id, c.nombre])]),
+    campo('Si es nuevo, escribe su nombre', 'clienteNuevo', ''),
+    campo('Salida desde', 'origen', base.origen, {required: true}), campo('Hacia', 'destino', base.destino, {required: true}),
+    lista('Recorrido', 'ida', base.ida ? '1' : '', [['1', 'Ida y regreso'], ['', 'Solo ida']]),
+    campo('Fecha de salida', 'salida', base.salida, {type: 'date'}), campo('Fecha de regreso', 'regreso', base.regreso, {type: 'date'}),
+    campo('Pasajeros', 'pasajeros', base.pasajeros, {type: 'number', min: 1, max: 99}),
+    campo('Conductor', 'conductor', base.conductor), campo('Vehículo o placa', 'vehiculo', base.vehiculo),
+    lista('Moneda', 'moneda', base.moneda, [['USD', 'Dólares'], ['HNL', 'Lempiras']]),
+    campo('Precio total', 'precio', base.precio ? base.precio / 100 : '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true}),
+    campo('Anticipo %', 'anticipo', base.anticipo, {type: 'number', min: 0, max: 100}),
+    lista('Impuesto', 'impuesto', base.impuesto || emisorDe(base.emisor).impuesto || 'exento', Object.entries(IMPUESTOS))
+  ], f => {
+    let cliente = f.cliente;
+    exigir(cliente || f.clienteNuevo.trim(), 'Elige un cliente o escribe su nombre.');
+    exigir(!f.regreso || !f.salida || f.regreso >= f.salida, 'El regreso no puede ser antes de la salida.');
+    const precio = aCentavos(f.precio);
+    exigir(nuevo || precio >= cobrado(v), 'El precio no puede ser menor que lo ya cobrado.');
+    exigir(nuevo || f.emisor === v.emisor || !v.cobros.length, 'Ya tiene cobros: no se puede cambiar quién factura.');
+    exigir(nuevo || f.moneda === v.moneda || !v.cobros.length, 'Ya tiene cobros: no se puede cambiar la moneda.');
+    if (!cliente) { cliente = nuevoId(); db.clientes.push({id: cliente, codigo: codigoCliente(f.clienteNuevo), nombre: f.clienteNuevo.trim()}); }
+    delete f.clienteNuevo;
+    const datos = {...f, cliente, precio, ida: Boolean(f.ida), anticipo: Number(f.anticipo || 0), pasajeros: Number(f.pasajeros || 1)};
+    if (nuevo) {
+      location.hash = 'viaje/' + crearViaje(datos).id;
+    } else {
+      if (['precio', 'origen', 'destino', 'ida', 'moneda'].some(k => v[k] !== datos[k])) { delete v.lineas; delete v.dias; }
+      Object.assign(v, datos);
+    }
+  });
+}
+
+function registrarCobro(v) {
+  const e = emisorDe(v.emisor), debe = saldo(v);
+  const anticipo = v.cobros.some(c => !c.anulado) ? 0 : Math.round(v.precio * v.anticipo / 100);
+  const d = el('dialog', {class: 'ventana', 'aria-label': 'Cobrar'});
+  const monto = campo('Monto a cobrar (' + v.moneda + ')', 'monto', ((anticipo && anticipo < debe ? anticipo : debe) / 100).toFixed(2), {type: 'number', min: 0.01, max: debe / 100, step: 0.01, required: true, inputmode: 'decimal'});
+  const entrada = monto.querySelector('input');
+  const estado = el('p', {class: 'estado', 'aria-live': 'polite'});
+  const guardarBoton = el('button', {type: 'submit', class: 'principal'});
+  let forma = 'Transferencia';
+  const revisar = () => {
+    const m = aCentavos(entrada.value), mal = !(m > 0 && m <= debe);
+    estado.textContent = mal ? 'Escribe un monto entre L 0.01 y el saldo'.replace('L ', v.moneda === 'USD' ? 'USD ' : 'L ') : m === debe ? 'Queda pagado por completo' : 'Queda debiendo ' + dinero(debe - m, v.moneda);
+    estado.classList.toggle('falta', mal || m < debe);
+    guardarBoton.disabled = mal;
+    guardarBoton.textContent = mal ? 'Cobrar' : 'Cobrar ' + dinero(m, v.moneda);
+  };
+  const rapido = (texto, m) => boton(texto, () => { entrada.value = (m / 100).toFixed(2); revisar(); });
+  const metodos = el('div', {class: 'metodos', role: 'group', 'aria-label': 'Forma de pago'}, [['Efectivo', '💵'], ['Transferencia', '🏦'], ['Tarjeta', '💳'], ['Cheque', '🧾']].map(([t, icono]) => {
+    const b = boton([el('i', {'aria-hidden': 'true'}, icono), t], () => { forma = t; metodos.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); }, {'aria-pressed': String(t === forma)});
+    return b;
+  }));
+  const form = el('form', {onsubmit: ev => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(form)), m = aCentavos(f.monto);
+    let numero = null;
+    try {
+      exigir(m > 0 && m <= debe, 'El monto supera el saldo.');
+      if (f.factura) {
+        exigir(e.cai && e.siguiente, 'Primero completa CAI y numeración en Ajustes.');
+        exigir(e.siguiente <= e.hasta, 'El talonario se terminó. Solicita uno nuevo.');
+        exigir(!e.limite || f.fecha <= e.limite, 'La fecha pasa el límite de emisión del CAI (' + fecha(e.limite) + ').');
+        numero = e.siguiente++;
+      }
+    } catch (err) { decir(err.message, true); return; }
+    const cobro = {id: nuevoId(), fecha: f.fecha, forma, monto: m, factura: numero};
+    v.cobros.push(cobro);
+    if (v.mes) v.estado = saldo(v) ? 'confirmado' : 'realizado';
+    else if (v.estado === 'cotizado') v.estado = 'confirmado';
+    marcar('cobra');
+    if (!saldo(v)) marcar('saldo');
+    if (!guardar()) return;
+    d.close();
+    pintar();
+    decir('Cobro registrado · ' + dinero(m, v.moneda));
+    if (numero) verFactura(v, cobro);
+  }}, el('header', {}, el('h2', {}, 'Cobrar'), boton('✕', () => d.close(), {class: 'cerrar', 'aria-label': 'Cerrar'})),
+  el('div', {class: 'cuerpo'},
+    el('p', {class: 'apagar'}, el('span', {}, 'Saldo del viaje', el('small', {}, clienteDe(v.cliente).nombre + ' · ' + trayecto(v))), el('strong', {}, dinero(debe, v.moneda))),
+    metodos, monto,
+    el('div', {class: 'rapidos'}, anticipo && anticipo < debe ? rapido('Anticipo ' + v.anticipo + ' %', anticipo) : null, rapido('Todo el saldo', debe)),
+    el('div', {class: 'rejilla'}, campo('Fecha', 'fecha', hoy(), {type: 'date', required: true}),
+      lista('Factura', 'factura', e.cai ? '1' : '', [...(e.cai ? [['1', 'Sí, ' + facturaNum(e, e.siguiente)]] : []), ['', 'Sin factura']])),
+    estado),
+  el('footer', {}, boton('Cancelar', () => d.close()), guardarBoton));
+  entrada.addEventListener('input', revisar);
+  revisar();
+  d.append(form);
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+function agregarGasto(v) {
+  dialogo('Gasto del viaje', [
+    lista('Tipo', 'tipo', 'Combustible', ['Combustible', 'Conductor', 'Peajes', 'Viáticos', 'Migración y frontera', 'Mantenimiento', 'Otro'].map(x => [x, x])),
+    campo('Monto en lempiras', 'monto', '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true}),
+    campo('Detalle', 'detalle', '')
+  ], f => { v.gastos.push({id: nuevoId(), tipo: f.tipo, detalle: f.detalle, monto: aCentavos(f.monto)}); marcar('gasto'); });
+}
+
+/* ---------- Documentos para imprimir ---------- */
+const descripcion = 'Servicio de transporte privado de personal';
+const trayecto = v => v.mes ? v.servicio + ' · ' + nombreMes(v.mes) : v.dias ? 'Servicio por día · ' + v.origen : v.origen + (v.ida ? ' ⇄ ' : ' → ') + v.destino;
+const rutas = v => v.mes ? ['Mensualidad de ' + nombreMes(v.mes), v.origen + ' ⇄ ' + v.destino] : v.dias ? ['Servicio por día en ' + v.origen + ': ' + v.dias + (v.dias === 1 ? ' día' : ' días') + (v.salida ? ', desde ' + fecha(v.salida) : '')]
+  : ['Ida: ' + v.origen + ' → ' + v.destino + (v.salida ? ' (' + fecha(v.salida) + ')' : ''),
+    v.ida ? 'Retorno: ' + v.destino + ' → ' + v.origen + (v.regreso ? ' (' + fecha(v.regreso) + ')' : '') : null].filter(Boolean);
+const PRESENTACION = 'Por medio de la presente, ponemos a su disposición nuestra propuesta económica para brindar el servicio de transporte de personal, con puntualidad, comodidad y seguridad durante todo el recorrido.';
+const diaSemana = f => f ? new Date(f + 'T12:00').toLocaleDateString('es-HN', {weekday: 'long'}) + ' ' + fecha(f) : '';
+const formaPago = e => e.cuenta || 'Transferencia bancaria';
+function terminos(v) {
+  const a = v.anticipo;
+  if (v.meses) return 'Mensual, a más tardar el día ' + v.dia + ' de cada mes';
+  return !a ? 'Contado: 100 % antes de iniciar el viaje' : a >= 100 ? 'Contado: 100 % para reservar' : 'Contado: ' + a + ' % anticipo y ' + (100 - a) + ' % antes de iniciar el viaje';
+}
+/* Renglones de la cotización: la ida y el retorno van por separado. */
+function renglones(v) {
+  const sigla = emisorDe(v.emisor).sigla, [principal, ...extras] = v.lineas?.length ? v.lineas : [{n: 1, precio: v.precio}];
+  const filas = [];
+  if (v.meses) return [{cod: sigla + '-TRP-MES', que: v.servicio + ', ' + nombreMes(v.inicio) + ' a ' + nombreMes(v.fin) + ' (precio por mes)', ruta: v.origen + ' ⇄ ' + v.destino, n: v.meses, precio: v.precio / v.meses}];
+  if (v.dias) filas.push({cod: sigla + '-TRP-DIA', que: 'Servicio por día' + (v.salida ? ', desde ' + diaSemana(v.salida) : ''), ruta: v.origen, n: principal.n, precio: principal.precio});
+  else {
+    const ida = v.ida ? Math.ceil(principal.precio / 2) : principal.precio;
+    filas.push({cod: sigla + '-TRP-IDA', que: 'Viaje de ida' + (v.salida ? ': ' + diaSemana(v.salida) : ''), ruta: v.origen + ' → ' + v.destino, n: 1, precio: ida});
+    if (v.ida) filas.push({cod: sigla + '-TRP-RET', que: 'Viaje de retorno' + (v.regreso ? ': ' + diaSemana(v.regreso) : ''), ruta: v.destino + ' → ' + v.origen, n: 1, precio: principal.precio - ida});
+  }
+  return [...filas, ...extras.map(x => ({cod: sigla + '-EXT', que: 'Servicio adicional', ruta: x.nombre, n: x.n, precio: x.precio}))];
+}
+
+function cotizacion(v) {
+  const e = emisorDe(v.emisor), c = clienteDe(v.cliente), total = v.precio;
+  const base = v.impuesto === 'gravado' ? Math.round(total / 1.15) : total;
+  const unidad = v.vehiculo || e.unidad;
+  const dato = (k, x) => el('div', {}, el('dt', {}, k), el('dd', {}, x));
+  const suma = (k, x, clase) => el('tr', {class: clase || ''}, [1, 2, 3].map(() => el('td', {class: 'hueco'})), el('td', {}, k), el('td', {}, dinero(x, v.moneda)));
+  const anticipo = v.meses ? 'La mensualidad es de ' + dinero(total / v.meses, v.moneda) + ' y se factura cada mes. No se cobran los meses sin servicio que se acuerden por escrito.' : v.anticipo >= 100 ? 'El servicio se considera reservado al realizar el pago completo.'
+    : v.anticipo ? 'El servicio se considera reservado únicamente al realizar un anticipo del ' + v.anticipo + ' % (' + dinero(Math.round(total * v.anticipo / 100), v.moneda) + '). El ' + (100 - v.anticipo) + ' % restante debe cancelarse antes de iniciar el viaje.'
+      : 'El servicio debe cancelarse antes de iniciar el viaje.';
+  return el('article', {class: 'hoja cotizacion'},
+    el('header', {}, el('h2', {}, e.nombre), el('p', {}, v.meses ? v.servicio : e.lema || 'Servicio de transporte privado de personal'), e.ciudad ? el('p', {}, e.ciudad) : null),
+    el('div', {class: 'rotulo'}, el('h3', {}, v.meses ? 'Propuesta de servicio mensual' : 'Cotización de servicio de transporte'), el('p', {}, v.meses ? 'Contrato número' : 'Cotización número', el('strong', {}, v.numero))),
+    el('dl', {class: 'fichas'}, dato('Cliente', c.nombre), dato('Fecha', fecha(v.fecha)),
+      dato('Servicio', v.meses ? v.servicio + ', mensual' : 'Transporte de personal, ' + (v.dias ? 'por día' : v.ida ? 'ida y retorno' : 'solo ida')), dato('N.º cliente', c.codigo || '—'),
+      dato('Modalidad', 'Transporte privado · ' + (v.moneda === 'USD' ? 'Dólares (USD)' : 'Lempiras')), dato('Pasajeros', String(v.pasajeros)),
+      unidad ? dato('Unidad', unidad) : null, c.contacto ? dato('Atención', c.contacto) : null),
+    el('table', {}, el('thead', {}, el('tr', {}, ['Cód.', 'Descripción del servicio', 'Cant.', 'Precio unitario', 'Precio total'].map(t => el('th', {scope: 'col'}, t)))),
+      el('tbody', {}, renglones(v).map(r => el('tr', {}, el('td', {}, r.cod), el('td', {}, r.que, el('b', {}, r.ruta)), el('td', {}, String(r.n)), el('td', {}, dinero(r.precio, v.moneda)), el('td', {}, dinero(r.precio * r.n, v.moneda)))),
+        el('tr', {class: 'ultima'}, el('td', {colspan: 5}, '— Última línea —'))),
+      el('tfoot', {}, suma(v.impuesto === 'exento' ? 'Importe exento' : 'Subtotal', base), v.impuesto === 'gravado' ? suma('ISV 15 %', total - base) : null, suma('TOTAL', total, 'gran'))),
+    el('section', {class: 'notas'}, el('h4', {}, 'Notas'),
+      el('p', {}, el('b', {}, 'Valor en letras: '), enLetras(total, v.moneda)),
+      (e.presentacion || PRESENTACION).replace('servicio de transporte de personal', v.meses ? v.servicio.charAt(0).toLowerCase() + v.servicio.slice(1) : 'servicio de transporte de personal').split(/\n+/).filter(Boolean).map(t => el('p', {}, t)),
+      el('p', {}, anticipo)),
+    el('dl', {class: 'pago'}, dato('Término de pago', terminos(v)), dato('Forma de pago', formaPago(e))),
+    el('p', {class: 'despedida'}, 'Atentamente, ', el('b', {}, e.nombre), [e.correo, e.telefono && 'Tel. ' + e.telefono].filter(Boolean).map(t => ' · ' + t)),
+    el('p', {class: 'despedida'}, (v.meses ? 'Esta propuesta' : 'Esta cotización') + ' no es una factura.'));
+}
+
+/* Factura de muestra: sirve para revisar el cálculo y copiarlo al talonario. */
+function factura(v, cobro) {
+  const e = emisorDe(v.emisor), c = clienteDe(v.cliente);
+  const total = cobro.monto;
+  const base = Math.round(total / 1.15);
+  const fila = (k, x, clase) => el('div', {class: clase || ''}, el('dt', {}, k), el('dd', {}, dinero(x, v.moneda)));
+  const primero = v.cobros.find(x => !x.anulado) === cobro;
+  const concepto = v.mes ? 'Contrato ' + v.numero + (total < v.precio ? ' · Pago parcial' : '') : total < v.precio ? (primero ? 'Anticipo · ' : 'Saldo · ') + v.numero : v.numero;
+  return el('article', {class: 'hoja factura'},
+    el('p', {class: 'banda'}, 'MUESTRA · SIN VALIDEZ FISCAL'),
+    el('div', {class: 'cabeza'},
+      el('div', {}, el('strong', {}, e.nombre), el('small', {}, 'R.T.N. ' + (e.rtn || 'XXXX')), e.direccion ? el('small', {}, e.direccion) : null),
+      el('div', {class: 'num'}, el('strong', {}, 'Factura'), el('small', {}, facturaNum(e, cobro.factura)), el('small', {}, fecha(cobro.fecha)))),
+    el('p', {class: 'cai'}, 'CAI ' + (e.cai || 'XXXX')),
+    el('div', {class: 'para'}, el('small', {}, 'Cliente'), el('b', {}, c.nombre), el('small', {}, 'R.T.N. ' + (c.rtn || 'XXXX'))),
+    el('div', {class: 'linea'}, el('div', {}, el('b', {}, v.servicio || descripcion), el('small', {}, concepto), rutas(v).map(r => el('small', {}, r)), v.lineas?.length > 1 ? el('small', {}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null), el('b', {class: 'num'}, dinero(total, v.moneda))),
+    el('dl', {},
+      v.impuesto === 'gravado' ? [fila('Importe gravado 15 %', base), fila('ISV 15 %', total - base)] : null,
+      v.impuesto === 'exento' ? fila('Importe exento', total) : null,
+      fila('Total', total, 'gran')),
+    el('p', {}, enLetras(total, v.moneda)),
+    el('p', {class: 'menor'}, 'Rango ' + facturaNum(e, e.desde) + ' a ' + facturaNum(e, e.hasta) + (e.limite ? ' · Fecha límite de emisión ' + fecha(e.limite) : '')));
+}
+
+function verFactura(v, cobro) {
+  marcar('factura');
+  guardar();
+  const d = el('dialog', {'aria-label': 'Factura'});
+  const dibujar = () => {
+    d.replaceChildren(
+      el('div', {class: 'acciones opciones', role: 'group', 'aria-label': 'Impuesto'}, Object.entries(IMPUESTOS).map(([k, t]) =>
+        boton(t, () => { v.impuesto = k; guardar(); dibujar(); }, {'aria-pressed': String((v.impuesto || 'exento') === k)}))),
+      factura(v, cobro),
+      el('div', {class: 'acciones'}, boton('Imprimir o guardar PDF', () => imprimir(() => factura(v, cobro), 'Factura ' + facturaNum(emisorDe(v.emisor), cobro.factura)), {class: 'principal'}), boton('Cerrar', () => d.close())));
+  };
+  dibujar();
+  d.addEventListener('close', () => { d.remove(); pintar(); });
+  document.body.append(d);
+  d.showModal();
+}
+function imprimir(hacer, nombre) {
+  const copia = el('div', {id: 'impresion'}, hacer()), titulo = document.title;
+  document.body.append(copia);
+  document.title = nombre;
+  window.addEventListener('afterprint', () => { copia.remove(); document.title = titulo; }, {once: true});
+  window.print();
+}
+
+function verCotizacion(v) {
+  const hacer = () => cotizacion(v), nombre = 'Cotización ' + v.numero + ' ' + clienteDe(v.cliente).nombre;
+  const d = el('dialog', {class: 'documento', 'aria-label': 'Cotización ' + v.numero}, hacer(), el('div', {class: 'acciones'},
+    boton('Imprimir o guardar PDF', () => imprimir(hacer, nombre), {class: 'principal'}), boton('Cerrar', () => d.close())));
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+/* ---------- Pantallas ---------- */
+const estadoMes = v => v.estado === 'anulado' ? 'No se cobra' : !saldo(v) ? 'Pagado' : vencido(v) ? 'Vencido' : 'Por cobrar';
+function filaViaje(v) {
+  return boton([
+    el('span', {}, el('strong', {}, clienteDe(v.cliente).nombre), el('small', {}, trayecto(v)), el('small', {}, v.numero + (v.salida ? ' · sale ' + fecha(v.salida) : ''))),
+    el('span', {class: 'der'}, el('strong', {}, dinero(v.precio, v.moneda)), el('small', {}, saldo(v) ? 'Debe ' + dinero(saldo(v), v.moneda) : v.estado === 'anulado' ? '' : 'Pagado'), el('span', {class: 'etiqueta ' + (vencido(v) ? 'anulado' : v.estado)}, v.mes ? estadoMes(v) : ESTADOS[v.estado]))
+  ], () => { location.hash = 'viaje/' + v.id; }, {class: 'fila'});
+}
+const cifra = (titulo, valor, clase, nota) => el('div', {class: 'cifra ' + (clase || '')}, el('span', {}, titulo), el('strong', {}, valor), nota ? el('span', {}, nota) : null);
+
+/* ---------- Nuevo viaje: tarjetas a la izquierda, cuenta a la derecha ---------- */
+const enBlanco = () => ({emisor: db.emisores[0].id, ruta: null, n: 1, ida: true, extras: {}, cliente: '', salida: '', regreso: '', pasajeros: 1, impuesto: db.emisores[0].impuesto || 'exento'});
+const tarifaDe = id => db.tarifas.find(t => t.id === id);
+const sinTildes = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function lineasNuevo() {
+  const b = viajeNuevo, r = tarifaDe(b.ruta), salen = [];
+  if (r) salen.push({nombre: r.tipo === 'dia' ? r.nombre : r.origen + (b.ida ? ' ⇄ ' : ' → ') + r.destino, n: r.tipo === 'dia' ? b.n : 1, precio: r.tipo === 'dia' || !b.ida ? r.precio : r.precio * 2});
+  for (const [id, n] of Object.entries(b.extras)) { const t = tarifaDe(id); if (t && n) salen.push({id, nombre: t.nombre, n, precio: t.precio}); }
+  return salen;
+}
+function tocar(t) {
+  const b = viajeNuevo;
+  if (t.tipo === 'extra') b.extras[t.id] = Math.min(99, (b.extras[t.id] || 0) + 1);
+  else if (b.ruta === t.id && t.tipo === 'dia') b.n = Math.min(60, b.n + 1);
+  else { b.ruta = t.id; b.n = 1; }
+  campana();
+  pintar('t-' + t.id);
+}
+function terminarNuevo(cobrar) {
+  const b = viajeNuevo, r = tarifaDe(b.ruta), lineas = lineasNuevo();
+  if (!r) return decir('Toca primero una ruta o un servicio por día.', true);
+  if (!b.cliente) { decir('Elige el cliente del viaje.', true); document.getElementById('cliente').focus(); return; }
+  const ida = r.tipo === 'ruta' && b.ida;
+  if (ida && b.salida && b.regreso && b.regreso < b.salida) return decir('El regreso no puede ser antes de la salida.', true);
+  const v = crearViaje({emisor: b.emisor, cliente: b.cliente, origen: r.origen, destino: r.destino, ida, ...(r.tipo === 'dia' ? {dias: b.n} : {}), salida: b.salida, regreso: ida ? b.regreso : '',
+    pasajeros: b.pasajeros, conductor: '', vehiculo: '', moneda: 'HNL', precio: lineas.reduce((s, l) => s + l.precio * l.n, 0), anticipo: 50, impuesto: b.impuesto, lineas: lineas.map(({nombre, n, precio}) => ({nombre, n, precio}))});
+  if (!guardar()) return;
+  viajeNuevo = enBlanco();
+  location.hash = 'viaje/' + v.id;
+  decir('Cotización ' + v.numero + ' guardada');
+  if (cobrar) registrarCobro(v);
+  else verCotizacion(v);
+}
+function pantallaNuevo() {
+  viajeNuevo ||= enBlanco();
+  const b = viajeNuevo;
+  if (b.ruta && !tarifaDe(b.ruta)) b.ruta = null;
+  const tarjetas = db.tarifas.map((t, i) => {
+    const n = t.tipo === 'extra' ? b.extras[t.id] : b.ruta === t.id ? (t.tipo === 'dia' ? b.n : 1) : 0;
+    const nodo = boton([el('i', {class: 'emoji tono' + (i % 6 + 1), 'aria-hidden': 'true'}, t.emoji), n ? el('b', {class: 'puesto'}, t.tipo === 'ruta' ? '✓' : String(n)) : null,
+      el('strong', {}, t.nombre), el('span', {}, dinero(t.precio, 'HNL')),
+      el('small', {}, t.tipo === 'ruta' ? 'Solo ida, desde ' + t.origen : t.tipo === 'dia' ? 'Por día' : 'Extra')
+    ], () => tocar(t), {class: 'producto' + (n ? ' elegido' : ''), id: 't-' + t.id});
+    nodo.dataset.texto = sinTildes([t.nombre, t.origen, t.destino].join(' '));
+    nodo.dataset.cat = t.cat;
+    return nodo;
+  });
+  const medida = boton([el('i', {class: 'emoji', 'aria-hidden': 'true'}, '🗺️'), el('strong', {}, 'Viaje a la medida'), el('span', {}, 'Tu ruta y tu precio'), el('small', {}, 'En lempiras o dólares')], () => editarViaje(), {class: 'producto medida'});
+  const nada = el('p', {class: 'vacio', hidden: true}, 'No hay tarifas con ese nombre. Usa «Viaje a la medida».');
+  const filtrar = () => {
+    let visibles = 0;
+    for (const t of tarjetas) { t.hidden = !(t.dataset.texto.includes(sinTildes(busqueda)) && (categoria === 'Todos' || t.dataset.cat === categoria)); if (!t.hidden) visibles++; }
+    nada.hidden = visibles > 0;
+  };
+  const categorias = ['Todos', ...new Set(db.tarifas.map(t => t.cat))];
+  if (!categorias.includes(categoria)) categoria = 'Todos';
+  filtrar();
+
+  const lineas = lineasNuevo(), r = tarifaDe(b.ruta), total = lineas.reduce((s, l) => s + l.precio * l.n, 0);
+  const base = b.impuesto === 'gravado' ? Math.round(total / 1.15) : 0;
+  const poner = (k, tipo) => ({onchange: e => { b[k] = tipo === 'n' ? Math.min(99, Math.max(1, Math.round(Number(e.target.value)) || 1)) : e.target.value; if (k === 'emisor') b.impuesto = emisorDe(b.emisor).impuesto || 'exento'; pintar(e.target.id); }});
+  const cliente = el('select', {id: 'cliente', onchange: e => {
+    if (e.target.value !== '+') { b.cliente = e.target.value; return; }
+    e.target.value = b.cliente;
+    editarCliente(null, c => { b.cliente = c.id; });
+  }}, el('option', {value: ''}, 'Elige el cliente'), db.clientes.map(c => el('option', {value: c.id}, c.nombre)), el('option', {value: '+'}, '+ Cliente nuevo'));
+  cliente.value = b.cliente;
+  const quien = el('select', {id: 'emisor', ...poner('emisor')}, db.emisores.map(e => el('option', {value: e.id}, e.nombre)));
+  quien.value = b.emisor;
+  const menosMas = (l, menos, mas) => el('span', {class: 'paso'}, boton('−', menos, {'aria-label': 'Quitar uno de ' + l.nombre}), el('b', {}, String(l.n)), boton('+', mas, {'aria-label': 'Agregar otro ' + l.nombre}));
+  const cuenta = el('aside', {class: 'cuenta', id: 'cuenta', 'aria-label': 'Viaje en proceso'},
+    el('h2', {}, 'Viaje en proceso'), el('p', {class: 'numero'}, numeroViaje(emisorDe(b.emisor))),
+    lineas.length ? el('ul', {}, lineas.map(l => el('li', {}, el('span', {}, l.nombre),
+      l.id ? menosMas(l, () => { b.extras[l.id]--; pintar(); }, () => tocar(tarifaDe(l.id)))
+        : r.tipo === 'dia' ? menosMas(l, () => { b.n > 1 ? b.n-- : b.ruta = null; pintar(); }, () => tocar(r))
+          : boton('✕', () => { b.ruta = null; pintar(); }, {class: 'quitar', 'aria-label': 'Quitar ' + l.nombre}),
+      el('strong', {}, dinero(l.precio * l.n, 'HNL'))))) : el('p', {class: 'vacio'}, 'Toca una ruta para empezar.'),
+    r?.tipo === 'ruta' ? el('div', {class: 'segmento', role: 'group', 'aria-label': 'Recorrido'},
+      [[false, 'Solo ida'], [true, 'Ida y regreso']].map(([x, t]) => boton(t, () => { b.ida = x; pintar('ida' + x); }, {id: 'ida' + x, 'aria-pressed': String(b.ida === x)}))) : null,
+    el('div', {class: 'datos'},
+      db.emisores.length > 1 ? el('label', {class: 'ancho'}, 'Factura a nombre de', quien) : null,
+      el('label', {class: 'ancho'}, 'Cliente', cliente),
+      el('label', {}, 'Salida', el('input', {type: 'date', id: 'salida', value: b.salida, ...poner('salida')})),
+      r?.tipo === 'ruta' && b.ida ? el('label', {}, 'Regreso', el('input', {type: 'date', id: 'regreso', value: b.regreso, min: b.salida || null, ...poner('regreso')})) : null,
+      el('label', {}, 'Pasajeros', el('input', {type: 'number', id: 'pasajeros', min: 1, max: 99, value: b.pasajeros, ...poner('pasajeros', 'n')}))),
+    el('div', {class: 'segmento', role: 'group', 'aria-label': 'Impuesto'}, [['exento', 'Exento'], ['gravado', 'ISV 15 %'], ['sin', 'Sin desglosar']].map(([k, t]) =>
+      boton(t, () => { b.impuesto = k; pintar('imp-' + k); }, {id: 'imp-' + k, 'aria-pressed': String(b.impuesto === k)}))),
+    el('p', {class: 'nota'}, b.impuesto === 'gravado' ? 'Ojo: llevar pasajeros por tierra es exento. Usa 15 % solo si tu contador lo indica.' : 'Llevar pasajeros por tierra es exento de ISV (art. 15 d).'),
+    b.impuesto === 'sin' ? null : el('dl', {class: 'impuestos'}, (b.impuesto === 'exento' ? [['Exento', total]] : [['Gravado 15 %', base], ['ISV 15 % (incluido)', total - base]]).map(([k, x]) => el('div', {}, el('dt', {}, k), el('dd', {}, dinero(x, 'HNL'))))),
+    el('p', {class: 'total'}, el('span', {}, 'Total'), el('strong', {}, dinero(total, 'HNL'))),
+    boton(r ? 'Confirmar y cobrar' : 'Elige una ruta', () => terminarNuevo(true), {class: 'principal grande', disabled: !r}),
+    el('div', {class: 'acciones par'}, boton('Solo cotizar', () => terminarNuevo(false), {disabled: !r}),
+      boton('Vaciar', () => { viajeNuevo = enBlanco(); pintar(); }, {disabled: !lineas.length})));
+  return [el('h1', {}, 'Nuevo viaje'), el('div', {class: 'venta'},
+    el('div', {},
+      el('input', {type: 'search', class: 'buscador', placeholder: 'Buscar destino o servicio', 'aria-label': 'Buscar destino o servicio', value: busqueda, oninput: e => { busqueda = e.target.value; filtrar(); }}),
+      el('div', {class: 'chips', role: 'group', 'aria-label': 'Categorías'}, categorias.map((c, i) => boton(c, () => { categoria = c; pintar('cat' + i); }, {id: 'cat' + i, 'aria-pressed': String(c === categoria)}))),
+      el('div', {class: 'productos'}, tarjetas, medida,
+        boton([el('i', {class: 'emoji', 'aria-hidden': 'true'}, '🏫'), el('strong', {}, 'Contrato mensual'), el('span', {}, 'Colegios y empresas'), el('small', {}, 'Se cobra cada mes')], () => editarContrato(), {class: 'producto medida'})), nada),
+    cuenta,
+    total ? boton('Ver viaje · ' + dinero(total, 'HNL'), () => document.getElementById('cuenta').scrollIntoView({block: 'start'}), {class: 'principal atajo'}) : null)];
+}
+
+/* ---------- Contratos ---------- */
+function editarContrato(k) {
+  const mes = hoy().slice(0, 7), base = k || {emisor: db.emisores[0].id, cliente: '', servicio: 'Servicio de transporte escolar', destino: '', origen: '', pasajeros: 15, precio: 0, dia: 5, inicio: mes, fin: mes.slice(0, 4) + '-12', impuesto: emisorDe(db.emisores[0].id).impuesto || 'exento'};
+  const mesCampo = (t, n, v) => campo(t, n, v, {type: 'month', required: true, pattern: '[0-9]{4}-[0-9]{2}', placeholder: '2027-02'});
+  dialogo(k ? 'Editar contrato' : 'Nuevo contrato mensual', [
+    db.emisores.length > 1 ? lista('Factura a nombre de', 'emisor', base.emisor, db.emisores.map(e => [e.id, e.nombre])) : el('input', {type: 'hidden', name: 'emisor', value: base.emisor}),
+    lista('Cliente', 'cliente', base.cliente, [['', '— nuevo cliente —'], ...db.clientes.map(c => [c.id, c.nombre])]),
+    campo('Si es nuevo, escribe su nombre', 'clienteNuevo', '', {placeholder: 'Colegio o empresa'}),
+    campo('Qué servicio es (sale en la factura)', 'servicio', base.servicio, {required: true, maxlength: 80, ancho: true}),
+    campo('Desde', 'origen', base.origen, {required: true, placeholder: 'Colegio'}), campo('Hasta', 'destino', base.destino, {required: true, placeholder: 'Casas de los alumnos, col. Kennedy'}),
+    campo('Pasajeros', 'pasajeros', base.pasajeros, {type: 'number', min: 1, max: 999}),
+    campo('Precio por mes (L)', 'precio', base.precio ? base.precio / 100 : '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true}),
+    mesCampo('Primer mes', 'inicio', base.inicio), mesCampo('Último mes', 'fin', base.fin),
+    campo('Día límite de pago', 'dia', base.dia, {type: 'number', min: 1, max: 28, required: true}),
+    lista('Impuesto', 'impuesto', base.impuesto, Object.entries(IMPUESTOS)),
+    campo('Conductor', 'conductor', base.conductor), campo('Vehículo o placa', 'vehiculo', base.vehiculo)
+  ], f => {
+    exigir(f.cliente || f.clienteNuevo.trim(), 'Elige un cliente o escribe su nombre.');
+    exigir(/^\d{4}-(0[1-9]|1[0-2])$/.test(f.inicio) && /^\d{4}-(0[1-9]|1[0-2])$/.test(f.fin), 'Escribe los meses así: 2027-02.');
+    exigir(f.fin >= f.inicio, 'El último mes no puede ser antes del primero.');
+    exigir(mesesEntre(f.inicio, f.fin).at(-1) === f.fin, 'El contrato puede durar hasta 36 meses.');
+    const conCobros = k ? mesesDe(k).filter(v => v.cobros.length) : [];
+    exigir(!conCobros.length || f.emisor === k.emisor, 'Ya tiene cobros: no se puede cambiar quién factura.');
+    exigir(conCobros.every(v => v.mes >= f.inicio && v.mes <= f.fin), 'Hay meses ya cobrados fuera de esas fechas.');
+    if (!f.cliente) { f.cliente = nuevoId(); db.clientes.push({id: f.cliente, codigo: codigoCliente(f.clienteNuevo), nombre: f.clienteNuevo.trim()}); }
+    delete f.clienteNuevo;
+    const datos = {...f, precio: aCentavos(f.precio), dia: Number(f.dia), pasajeros: Number(f.pasajeros || 1)};
+    if (k) {
+      Object.assign(k, datos);
+      /* Lo ya cobrado no cambia; los meses sin cobro toman los datos nuevos. */
+      db.viajes = db.viajes.filter(v => v.contrato !== k.id || v.cobros.length || v.gastos.length || (v.mes >= k.inicio && v.mes <= k.fin));
+      for (const v of mesesDe(k)) if (!v.cobros.length) Object.assign(v, datosMes(k));
+    } else {
+      const e = emisorDe(f.emisor);
+      e.contrato ||= 1;
+      k = {id: nuevoId(), numero: e.sigla + '-CON-' + String(e.contrato++).padStart(4, '0'), fecha: hoy(), activo: true, ...datos};
+      db.contratos.push(k);
+      location.hash = 'contrato/' + k.id;
+    }
+    generarMeses();
+  });
+}
+const propuesta = k => { const meses = mesesEntre(k.inicio, k.fin).length; return {...k, meses, precio: k.precio * meses, moneda: 'HNL', anticipo: 0, ida: true, lineas: null}; };
+function pantallaContratos() {
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Contratos mensuales'), boton('+ Contrato', () => editarContrato(), {class: 'principal'})),
+    el('p', {class: 'sub'}, 'Para colegios y empresas que pagan cada mes. La mensualidad aparece sola al empezar el mes.'),
+    db.contratos.length ? db.contratos.map(k => {
+      const debe = mesesDe(k).reduce((t, v) => t + saldo(v), 0);
+      return boton([el('span', {}, el('strong', {}, clienteDe(k.cliente).nombre), el('small', {}, k.servicio), el('small', {}, k.numero + ' · ' + nombreMes(k.inicio, true) + ' a ' + nombreMes(k.fin, true))),
+        el('span', {class: 'der'}, el('strong', {}, dinero(k.precio, 'HNL') + ' al mes'), el('small', {}, debe ? 'Debe ' + dinero(debe, 'HNL') : 'Al día'), el('span', {class: 'etiqueta ' + (k.activo ? 'realizado' : '')}, k.activo ? 'Activo' : 'Terminado'))
+      ], () => { location.hash = 'contrato/' + k.id; }, {class: 'fila'});
+    }) : el('p', {class: 'vacio'}, 'Todavía no hay contratos.')];
+}
+function pantallaContrato(k) {
+  const hechos = mesesDe(k), debe = hechos.reduce((t, v) => t + saldo(v), 0), pagado = hechos.reduce((t, v) => t + cobrado(v), 0);
+  const gana = hechos.reduce((t, v) => t + cobrado(v) - gastos(v), 0);
+  return [el('div', {class: 'titulo'}, el('h1', {}, clienteDe(k.cliente).nombre), boton('Editar', () => editarContrato(k))),
+    el('p', {class: 'sub'}, k.numero + ' · ' + k.servicio),
+    el('div', {class: 'tarjeta'}, el('div', {}, k.origen + ' ⇄ ' + k.destino),
+      el('p', {class: 'vacio'}, [k.pasajeros + ' pasajeros', 'Pago a más tardar el día ' + k.dia, IMPUESTOS[k.impuesto], k.conductor && 'Conductor: ' + k.conductor, k.vehiculo].filter(Boolean).join(' · ')),
+      el('div', {class: 'acciones'}, boton('Ver propuesta', () => verCotizacion(propuesta(k)), {class: 'principal'}), boton('Editar cliente', () => editarCliente(clienteDe(k.cliente))),
+        boton(k.activo ? 'Terminar contrato' : 'Reactivar', () => { if (!k.activo || confirm('Ya no aparecerán meses nuevos. Lo que deben se queda. ¿Terminar?')) { k.activo = !k.activo; generarMeses(); guardar(); pintar(); } }))),
+    el('div', {class: 'cifras'}, cifra('Mensualidad', dinero(k.precio, 'HNL')), cifra('Debe hoy', dinero(debe, 'HNL'), hechos.some(vencido) ? 'mal' : debe ? 'ojo' : ''), cifra('Cobrado', dinero(pagado, 'HNL')), cifra('Le queda', dinero(gana, 'HNL'), '', 'Cobrado menos gastos')),
+    el('h2', {}, 'Meses'),
+    el('div', {class: 'meses'}, mesesEntre(k.inicio, k.fin).map(m => {
+      const v = hechos.find(x => x.mes === m), clase = !v ? 'futuro' : v.estado === 'anulado' ? 'libre' : !saldo(v) ? 'pagado' : vencido(v) ? 'vencido' : 'pendiente';
+      const ultimo = v?.cobros.filter(x => !x.anulado).at(-1);
+      return el('div', {class: 'mes ' + clase}, el('strong', {}, nombreMes(m)), el('small', {}, !v ? 'Todavía no toca' : estadoMes(v) + (saldo(v) && cobrado(v) ? ' · faltan ' + dinero(saldo(v), 'HNL') : '')),
+        ultimo?.factura && !saldo(v) ? boton('Ver factura', () => verFactura(v, ultimo)) : v?.estado === 'anulado' || (v && !saldo(v)) ? null
+          : !v && !k.activo ? null : boton(v ? 'Cobrar' : 'Cobrar adelantado', () => { const x = cargoDelMes(k, m); registrarCobro(x); }, v ? {class: 'principal'} : {}),
+        v ? boton('Detalle', () => { location.hash = 'viaje/' + v.id; }, {class: 'enlace'}) : null);
+    }))];
+}
+
+/* ---------- Tarifas ---------- */
+const TIPOS = {ruta: 'Ruta (precio de solo ida)', dia: 'Servicio por día', extra: 'Extra'};
+function editarTarifa(t) {
+  dialogo(t ? 'Editar tarifa' : 'Nueva tarifa', [
+    campo('Nombre', 'nombre', t?.nombre, {required: true, maxlength: 40, ancho: true}),
+    lista('Tipo', 'tipo', t?.tipo || 'ruta', Object.entries(TIPOS)),
+    campo('Precio en lempiras', 'precio', t ? t.precio / 100 : '', {type: 'number', min: 0.01, max: 999999, step: 0.01, required: true}),
+    campo('Sale desde', 'origen', t?.origen ?? 'Tegucigalpa'), campo('Llega a', 'destino', t?.destino),
+    campo('Categoría', 'cat', t?.cat || 'Ciudades', {required: true, maxlength: 20}), campo('Dibujo (emoji)', 'emoji', t?.emoji || '🚐', {maxlength: 8})
+  ], f => {
+    exigir(f.tipo === 'extra' || f.origen.trim(), 'Escribe de dónde sale.');
+    exigir(f.tipo !== 'ruta' || f.destino.trim(), 'Escribe a dónde llega.');
+    const datos = {...f, precio: aCentavos(f.precio), destino: f.destino.trim() || (f.tipo === 'dia' ? 'a disposición' : '')};
+    t ? Object.assign(t, datos) : db.tarifas.push({id: nuevoId(), ...datos});
+  });
+}
+function pantallaTarifas() {
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Tarifas'), boton('+ Tarifa', () => editarTarifa(), {class: 'principal'})),
+    el('p', {class: 'sub'}, 'Estos son los precios que aparecen en Nuevo viaje. Los de ahora son inventados: pon los tuyos.'),
+    db.tarifas.map(t => el('div', {class: 'fila'}, el('span', {}, el('strong', {}, t.emoji + ' ' + t.nombre), el('small', {}, t.cat + ' · ' + TIPOS[t.tipo])),
+      el('strong', {class: 'der'}, dinero(t.precio, 'HNL')),
+      el('span', {class: 'acciones juntas'}, boton('Editar', () => editarTarifa(t)),
+        boton('✕', () => { if (confirm('¿Quitar la tarifa «' + t.nombre + '»? Los viajes ya hechos no cambian.')) { db.tarifas.splice(db.tarifas.indexOf(t), 1); guardar(); pintar(); } }, {class: 'peligro', 'aria-label': 'Quitar ' + t.nombre}))))];
+}
+
+function pantallaResumen() {
+  const activos = db.viajes.filter(v => v.estado !== 'anulado');
+  const debe = activos.filter(v => v.estado !== 'cotizado' && saldo(v) > 0);
+  const mes = hoy().slice(0, 7);
+  const delMes = activos.filter(v => v.estado !== 'cotizado' && (v.salida || v.fecha).startsWith(mes));
+  const sinTasa = delMes.some(v => ganancia(v) === null);
+  const proximos = activos.filter(v => v.estado !== 'realizado').sort((a, b) => (a.salida || a.mes || '9').localeCompare(b.salida || b.mes || '9'));
+  const talonarios = db.emisores.filter(e => e.cai).map(e => {
+    const quedan = Math.max(0, e.hasta - e.siguiente + 1), d = e.limite ? dias(e.limite) : null;
+    const clase = quedan === 0 || (d !== null && d < 0) ? 'mal' : quedan <= 10 || (d !== null && d <= 30) ? 'ojo' : '';
+    return cifra('Facturas disponibles · ' + e.nombre, quedan + ' facturas', clase,
+      d === null ? '' : d < 0 ? 'CAI vencido el ' + fecha(e.limite) : 'Vence en ' + d + ' días (' + fecha(e.limite) + '). Pide el nuevo con tiempo.');
+  });
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Resumen'), boton('+ Nuevo viaje', () => { location.hash = 'nuevo'; }, {class: 'principal'})),
+    el('div', {class: 'cifras'},
+      cifra('Por cobrar', porMoneda(debe, saldo), debe.length ? 'ojo' : ''),
+      cifra('Viajes y mensualidades del mes', String(delMes.length), '', porMoneda(delMes, v => v.precio)),
+      cifra('Ganancia del mes', dinero(delMes.reduce((s, v) => s + (ganancia(v) || 0), 0), 'HNL'), '', sinTasa ? 'Falta la tasa de cambio en algún viaje' : 'Precio menos gastos'),
+      talonarios),
+    el('h2', {}, 'Lo que sigue'),
+    proximos.length ? proximos.map(filaViaje) : el('p', {class: 'vacio'}, 'No hay viajes pendientes.')];
+}
+
+function pantallaViajes() {
+  const chips = db.emisores.length < 2 ? null : el('div', {class: 'acciones', role: 'group', 'aria-label': 'Quién factura'}, [['todos', 'Todos'], ...db.emisores.map(e => [e.id, e.nombre])].map(([id, t]) =>
+    boton(t, () => { filtro = id; pintar(); }, {'aria-pressed': String(filtro === id)})));
+  const visibles = db.viajes.filter(v => !v.mes && (filtro === 'todos' || v.emisor === filtro)).reverse();
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Viajes'), boton('+ Nuevo viaje', () => { location.hash = 'nuevo'; }, {class: 'principal'})),
+    chips, el('p', {}), visibles.length ? visibles.map(filaViaje) : el('p', {class: 'vacio'}, 'Todavía no hay viajes.')];
+}
+
+function pantallaViaje(v) {
+  const c = clienteDe(v.cliente), g = ganancia(v), anulado = v.estado === 'anulado';
+  const estado = lista('Estado', 'estado', v.estado, Object.entries(ESTADOS));
+  estado.querySelector('select').addEventListener('change', e => { v.estado = e.target.value; guardar(); pintar(); });
+  const tasa = campo('Tasa L por USD (para la ganancia)', 'tasa', v.tasa, {type: 'number', min: 0, step: 0.0001});
+  tasa.querySelector('input').addEventListener('change', e => { v.tasa = Number(e.target.value) || 0; guardar(); pintar(); });
+  const texto = (v.mes ? 'Contrato ' : 'Cotización ') + v.numero + ' — ' + emisorDe(v.emisor).nombre + '\n' + rutas(v).join('\n') + '\nTotal: ' + dinero(v.precio, v.moneda) + (saldo(v) !== v.precio ? '\nSaldo pendiente: ' + dinero(saldo(v), v.moneda) : '');
+  return [el('div', {class: 'titulo'}, el('h1', {}, c.nombre), v.mes ? boton('Ver contrato', () => { location.hash = 'contrato/' + v.contrato; }) : boton('Editar', () => editarViaje(v))),
+    el('p', {class: 'sub'}, v.numero + ' · ' + emisorDe(v.emisor).nombre),
+    el('div', {class: 'tarjeta'}, rutas(v).map(r => el('div', {}, r)), v.lineas?.length > 1 ? el('p', {class: 'vacio'}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null,
+      el('p', {class: 'vacio'}, [v.pasajeros + (v.pasajeros === 1 ? ' pasajero' : ' pasajeros'), v.conductor && 'Conductor: ' + v.conductor, v.vehiculo].filter(Boolean).join(' · ')),
+      v.mes ? null : el('div', {class: 'rejilla'}, estado, v.moneda === 'USD' ? tasa : null),
+      el('div', {class: 'acciones'}, v.mes ? (v.cobros.some(x => !x.anulado) ? null : boton(anulado ? 'Sí cobrar este mes' : 'No cobrar este mes', () => { v.estado = anulado ? 'confirmado' : 'anulado'; guardar(); pintar(); })) : boton('Ver cotización', () => verCotizacion(v), {class: 'principal'}),
+        el('a', {class: 'boton', target: '_blank', rel: 'noopener noreferrer', href: 'https://wa.me/' + (c.telefono || '').replace(/\D/g, '') + '?text=' + encodeURIComponent(texto)}, 'Enviar por WhatsApp'),
+        boton('Editar cliente', () => editarCliente(c)))),
+    el('div', {class: 'cifras'},
+      cifra('Precio', dinero(v.precio, v.moneda)), cifra('Cobrado', dinero(cobrado(v), v.moneda)),
+      cifra('Saldo', dinero(saldo(v), v.moneda), saldo(v) ? 'ojo' : ''),
+      cifra('Ganancia', g === null ? '—' : dinero(g, 'HNL'), g !== null && g < 0 ? 'mal' : '', g === null ? 'Escribe la tasa de cambio' : 'Gastos ' + dinero(gastos(v), 'HNL'))),
+    el('div', {class: 'tarjeta'}, el('h2', {}, 'Cobros'),
+      v.cobros.length ? v.cobros.map(x => el('div', {class: 'fila'},
+        el('span', {}, el('strong', {}, dinero(x.monto, v.moneda) + (x.anulado ? ' (anulado)' : '')), el('small', {}, fecha(x.fecha) + ' · ' + x.forma + (x.factura ? ' · Factura ' + facturaNum(emisorDe(v.emisor), x.factura) : ' · sin factura'))),
+        el('span', {class: 'acciones'}, x.factura && !x.anulado ? boton('Ver factura', () => verFactura(v, x), {class: 'principal'}) : null,
+          x.anulado ? null : boton('Anular', () => {
+            if (confirm(x.factura ? 'El número de factura queda usado: marca ANULADA la hoja del talonario. ¿Anular el cobro?' : '¿Anular este cobro?')) { x.anulado = true; if (v.mes) v.estado = 'confirmado'; guardar(); pintar(); }
+          }, {class: 'peligro'})))) : el('p', {class: 'vacio'}, 'Sin cobros.'),
+      saldo(v) > 0 && !anulado ? el('div', {class: 'acciones'}, boton('Cobrar ' + dinero(saldo(v), v.moneda), () => registrarCobro(v), {class: 'principal'})) : null),
+    el('div', {class: 'tarjeta'}, el('h2', {}, 'Gastos del viaje'),
+      v.gastos.length ? el('dl', {}, v.gastos.map(x => el('div', {}, el('dt', {}, x.tipo + (x.detalle ? ' · ' + x.detalle : '')),
+        el('dd', {}, dinero(x.monto, 'HNL') + ' ', boton('✕', () => { if (confirm('¿Quitar este gasto?')) { v.gastos.splice(v.gastos.indexOf(x), 1); guardar(); pintar(); } }, {'aria-label': 'Quitar gasto ' + x.tipo}))))) : el('p', {class: 'vacio'}, 'Anota combustible, peajes y viáticos para saber cuánto quedó.'),
+      el('div', {class: 'acciones'}, boton('+ Gasto', () => agregarGasto(v))))];
+}
+
+function pantallaClientes() {
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Clientes'), boton('+ Cliente', () => editarCliente(), {class: 'principal'})),
+    db.clientes.length ? db.clientes.map(c => {
+      const suyos = db.viajes.filter(v => v.cliente === c.id && v.estado !== 'anulado' && v.estado !== 'cotizado');
+      return boton([el('span', {}, el('strong', {}, c.nombre), el('small', {}, [c.codigo, c.rtn ? 'RTN ' + c.rtn : 'Falta RTN', c.contacto, c.telefono].filter(Boolean).join(' · '))),
+        el('span', {class: 'der'}, el('small', {}, 'Debe'), el('strong', {}, porMoneda(suyos, saldo)))], () => editarCliente(c), {class: 'fila'});
+    }) : el('p', {class: 'vacio'}, 'Sin clientes.')];
+}
+
+function descargarRespaldo() {
+  const a = el('a', {href: URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], {type: 'application/json'})), download: 'transporte-respaldo-' + hoy() + '.json'});
+  a.click();
+  URL.revokeObjectURL(a.href);
+  db.respaldo = hoy();
+  guardar();
+  pintar();
+}
+
+function pantallaAjustes() {
+  const bloques = db.emisores.map(e => {
+    const form = el('form', {class: 'tarjeta', onsubmit: ev => {
+      ev.preventDefault();
+      const f = Object.fromEntries(new FormData(form));
+      for (const k of ['desde', 'hasta', 'siguiente']) f[k] = Number(f[k]) || 0;
+      if (f.cai && !(f.desde > 0 && f.hasta >= f.desde && f.siguiente >= f.desde && f.siguiente <= f.hasta + 1)) return decir('Revisa la numeración: la siguiente debe estar dentro del rango.', true);
+      Object.assign(e, f);
+      if (guardar()) { viajeNuevo = null; pintar(); decir('Guardado.'); }
+    }}, el('h2', {}, e.nombre), el('div', {class: 'rejilla'},
+      campo('Nombre que factura', 'nombre', e.nombre, {required: true, ancho: true}), campo('R.T.N.', 'rtn', e.rtn), campo('Teléfono', 'telefono', e.telefono), campo('Correo', 'correo', e.correo, {type: 'email'}),
+      campo('Dirección', 'direccion', e.direccion, {ancho: true}), campo('Lema, debajo del nombre', 'lema', e.lema), campo('Ciudad', 'ciudad', e.ciudad),
+      campo('Vehículo habitual (sale en la cotización)', 'unidad', e.unidad, {ancho: true}), campo('Forma de pago (sale en la cotización)', 'cuenta', e.cuenta, {ancho: true, placeholder: 'Transferencia bancaria a cuenta de…'}),
+      el('label', {class: 'ancho'}, 'Texto de presentación de la cotización', el('textarea', {name: 'presentacion', rows: 3, maxlength: 900}, e.presentacion || PRESENTACION)),
+      campo('Siglas de cotización', 'sigla', e.sigla, {required: true, maxlength: 6}),
+      campo('CAI', 'cai', e.cai, {ancho: true}), campo('Prefijo de factura', 'prefijo', e.prefijo),
+      campo('Primera del rango', 'desde', e.desde || '', {type: 'number', min: 1}), campo('Última del rango', 'hasta', e.hasta || '', {type: 'number', min: 1}),
+      campo('Siguiente a usar', 'siguiente', e.siguiente || '', {type: 'number', min: 1}), campo('Fecha límite de emisión', 'limite', e.limite, {type: 'date'}),
+      lista('Impuesto por defecto', 'impuesto', e.impuesto || 'exento', Object.entries(IMPUESTOS))),
+    el('div', {class: 'acciones'}, el('button', {type: 'submit', class: 'principal'}, 'Guardar')));
+    return form;
+  });
+  const archivo = el('input', {type: 'file', accept: '.json,application/json', onchange: async e => {
+    try {
+      const datos = JSON.parse(await e.target.files[0].text());
+      exigir(valido(datos), 'Ese archivo no es un respaldo de este módulo.');
+      if (!confirm('Se reemplaza todo lo que hay ahora. ¿Continuar?')) return;
+      db = datos; preparar(); guardar(); pintar(); decir('Respaldo cargado.');
+    } catch (err) { decir(err.message, true); }
+  }});
+  if (DEMO) return [el('h1', {}, 'Ajustes'), bloques];
+  return [el('h1', {}, 'Ajustes'),
+    el('div', {class: 'tarjeta'}, el('h2', {}, 'Respaldo'),
+      el('p', {class: 'aviso'}, 'Los datos viven solo en este navegador. Descarga un respaldo cada semana. Último: ' + (db.respaldo ? fecha(db.respaldo) : 'nunca') + '.'),
+      el('div', {class: 'acciones'}, boton('Descargar respaldo', descargarRespaldo, {class: 'principal'})),
+      el('label', {}, 'Cargar un respaldo', archivo),
+      el('div', {class: 'acciones'}, boton('Borrar viajes, contratos y clientes', () => {
+        if (confirm('Se borran todos los viajes, contratos y clientes. ¿Continuar?')) { db.viajes = []; db.clientes = []; db.contratos = []; guardar(); pintar(); }
+      }, {class: 'peligro'}))),
+    bloques];
+}
+
+function pintar(foco) {
+  const [ruta, id] = location.hash.slice(1).split('/');
+  const viaje = ruta === 'viaje' && db.viajes.find(v => v.id === id);
+  const contrato = ruta === 'contrato' && contratoDe(id);
+  const pantallas = {nuevo: pantallaNuevo, viajes: pantallaViajes, contratos: pantallaContratos, clientes: pantallaClientes, tarifas: pantallaTarifas, resumen: pantallaResumen, ajustes: pantallaAjustes};
+  const actual = viaje ? (viaje.mes ? 'contratos' : 'viajes') : contrato ? 'contratos' : Object.hasOwn(pantallas, ruta) ? ruta : 'nuevo';
+  document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + actual ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  document.getElementById('negocio').textContent = db.emisores[0].nombre;
+  app.replaceChildren(...[guia(), viaje ? pantallaViaje(viaje) : contrato ? pantallaContrato(contrato) : pantallas[actual]()].flat(Infinity).filter(Boolean));
+  if (typeof foco === 'string') document.getElementById(foco)?.focus({preventScroll: true});
+}
+
+/* Datos inventados para arrancar. */
+function tarifasEjemplo() {
+  const T = 'Tegucigalpa';
+  return [
+    ['San Pedro Sula', 'ruta', 'Ciudades', '🏙️', 460000, 'San Pedro Sula'], ['Comayagua', 'ruta', 'Ciudades', '⛪', 220000, 'Comayagua'],
+    ['La Ceiba', 'ruta', 'Ciudades', '🏖️', 750000, 'La Ceiba'], ['Choluteca', 'ruta', 'Ciudades', '🌞', 320000, 'Choluteca'],
+    ['Aeropuerto Palmerola', 'ruta', 'Aeropuertos', '✈️', 250000, 'Aeropuerto Palmerola'], ['Aeropuerto Toncontín', 'ruta', 'Aeropuertos', '🛫', 90000, 'Aeropuerto Toncontín'],
+    ['Frontera Las Manos', 'ruta', 'Fronteras', '🛂', 320000, 'Frontera Las Manos'], ['Frontera El Amatillo', 'ruta', 'Fronteras', '🛃', 340000, 'Frontera El Amatillo'],
+    ['Día completo en la ciudad', 'dia', 'Por día', '🗓️', 350000, 'a disposición'],
+    ['Hora de espera', 'extra', 'Extras', '⏱️', 25000, ''], ['Parada extra', 'extra', 'Extras', '📍', 20000, ''], ['Noche del conductor', 'extra', 'Extras', '🌙', 90000, ''], ['Equipaje extra', 'extra', 'Extras', '🧳', 15000, '']
+  ].map(([nombre, tipo, cat, emoji, precio, destino], i) => ({id: 'r' + i, nombre, tipo, cat, emoji, precio, origen: tipo === 'extra' ? '' : T, destino}));
+}
+function ejemplo() {
+  const en = n => { const d = new Date(Date.parse(hoy()) + n * 86400000); return d.toISOString().slice(0, 10); };
+  const mes = n => { const [y, m] = hoy().split('-').map(Number); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); };
+  const k = {id: 'k1', numero: 'EJ-CON-0001', fecha: mes(-2) + '-01', activo: true, emisor: 'e1', cliente: 'c2', servicio: 'Servicio de transporte escolar', origen: 'Colegio Ejemplo', destino: 'Casas de los alumnos', pasajeros: 15, conductor: '', vehiculo: '', precio: 1800000, dia: 20, inicio: mes(-2), fin: mes(7), impuesto: 'exento'};
+  const pagado = (n, factura) => ({id: 'k1m' + factura, numero: k.numero, contrato: k.id, mes: mes(n), fecha: mes(n) + '-01', ida: true, moneda: 'HNL', anticipo: 0, estado: 'realizado', ...datosMes(k),
+    gastos: [{id: 'kg' + factura, tipo: 'Combustible', detalle: '', monto: 600000}], cobros: [{id: 'kp' + factura, fecha: mes(n) + '-05', forma: 'Transferencia', monto: k.precio, factura}]});
+  return {inicio: Date.now(), contratos: [k],
+    emisores: [{id: 'e1', nombre: 'Transportes Ejemplo', sigla: 'EJ', rtn: 'XXXX-XXXX-XXXXXX', direccion: 'Tegucigalpa (dirección de ejemplo)', correo: 'correo@ejemplo.hn', telefono: 'XXXX-XXXX', cuenta: 'Transferencia bancaria a cuenta de Banco XXXX',
+      lema: 'Servicio de transporte privado de personal', ciudad: 'Tegucigalpa, M.D.C., Honduras', unidad: 'Microbús de techo alto, modelo XXXX',
+      cai: 'XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XX', prefijo: '000-001-01-', desde: 1, hasta: 50, siguiente: 4, limite: en(60), impuesto: 'exento', cotizacion: 2, contrato: 2}],
+    clientes: [{id: 'c1', nombre: 'Empresa Ejemplo S.A.', rtn: 'XXXX-XXXX-XXXXXX', direccion: '', contacto: '', telefono: ''}, {id: 'c2', nombre: 'Colegio Ejemplo', rtn: 'XXXX-XXXX-XXXXXX', direccion: '', contacto: '', telefono: ''}],
+    viajes: [{id: 'v1', numero: 'EJ-TRP-0001', emisor: 'e1', cliente: 'c1', fecha: en(0), salida: en(3), regreso: en(4), origen: 'Tegucigalpa', destino: 'San Pedro Sula', ida: true,
+      pasajeros: 4, conductor: '', vehiculo: '', moneda: 'HNL', precio: 920000, anticipo: 50, impuesto: 'exento', estado: 'confirmado', gastos: [{id: 'g1', tipo: 'Combustible', detalle: '', monto: 250000}],
+      cobros: [{id: 'p1', fecha: en(0), forma: 'Transferencia', monto: 460000, factura: 3}]}, pagado(-2, 1), pagado(-1, 2)]};
+}
+const cronometro = ms => String(Math.floor(ms / 60000)).padStart(2, '0') + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
+function tic() {
+  let ms = HORA - (Date.now() - db.inicio);
+  if (ms <= 0) {
+    empezarDeCero('Se cumplió la hora. La demo empezó de nuevo.');
+    ms = HORA;
+  }
+  const marca = document.getElementById('cuenta-atras');
+  if (marca) marca.textContent = cronometro(ms);
+}
+function preparar() {
+  if (!Array.isArray(db.tarifas)) db.tarifas = tarifasEjemplo();
+  if (!Array.isArray(db.contratos)) {
+    db.contratos = [];
+    for (const e of db.emisores) if (e.impuesto === 'gravado') e.impuesto = 'exento';
+  }
+  generarMeses();
+  for (const c of db.clientes) c.codigo ||= codigoCliente(c.nombre);
+  viajeNuevo = null;
+}
+function empezarDeCero(texto) {
+  document.querySelectorAll('dialog').forEach(d => d.close());
+  db = ejemplo(); preparar(); guardar(); location.hash = 'nuevo'; pintar(); decir(texto);
+}
+function iniciar() {
+  try { db = JSON.parse(almacen().getItem(CLAVE)); }
+  catch { app.replaceChildren(el('p', {class: 'aviso'}, 'No se pueden leer los datos guardados. Revisa que el navegador permita almacenamiento.')); return; }
+  if (!valido(db)) db = ejemplo();
+  preparar();
+  guardar();
+  const sonido = document.getElementById('sonido');
+  const rotular = () => { sonido.textContent = conSonido() ? '🔔 Sonido' : '🔕 Silencio'; sonido.setAttribute('aria-pressed', String(conSonido())); };
+  sonido.addEventListener('click', () => { try { sessionStorage.setItem('legacy.sonido', conSonido() ? 'no' : 'si'); } catch { /* sin almacenamiento */ } rotular(); campana(); });
+  rotular();
+  document.getElementById('de-cero')?.addEventListener('click', () => { if (confirm('Se borran los viajes de práctica. ¿Continuar?')) empezarDeCero('Práctica reiniciada.'); });
+  window.addEventListener('hashchange', () => { pintar(); window.scrollTo(0, 0); });
+  window.addEventListener('storage', e => { if (e.key === CLAVE) location.reload(); });
+  pintar();
+  if (DEMO) { db.inicio ||= Date.now(); tic(); setInterval(tic, 1000); }
+}
+iniciar();
