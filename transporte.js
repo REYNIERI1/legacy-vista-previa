@@ -32,6 +32,10 @@ const boton = (texto, accion, attrs = {}) => el('button', {type: 'button', oncli
 const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const hoy = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const fecha = f => f ? f.split('-').reverse().join('/') : '—';
+/* Los viajes son de hoy en adelante; una fecha que ya estaba guardada se respeta. */
+const fechaPasada = (f, ...antes) => Boolean(f) && f < hoy() && !antes.includes(f);
+const desdeHoy = f => f && f < hoy() ? f : hoy();
+const AVISO_FECHA = 'La fecha no puede ser anterior a hoy.';
 const dias = f => Math.round((Date.parse(f) - Date.parse(hoy())) / 86400000);
 const dinero = (c, m) => (c < 0 ? '−' : '') + (m === 'USD' ? 'USD ' : 'L ') + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const aCentavos = v => Math.round(Number(v || 0) * 100);
@@ -209,7 +213,7 @@ function editarViaje(v) {
     campo('Si es nuevo, escribe su nombre', 'clienteNuevo', ''),
     armado ? null : [campo('Salida desde', 'origen', base.origen, {required: true}), campo('Hacia', 'destino', base.destino, {required: true}),
       lista('Recorrido', 'ida', base.ida ? '1' : '', [['1', 'Ida y regreso'], ['', 'Solo ida']]),
-      campo('Fecha de salida', 'salida', base.salida, {type: 'date'}), campo('Fecha de regreso', 'regreso', base.regreso, {type: 'date'})],
+      campo('Fecha de salida', 'salida', base.salida, {type: 'date', min: desdeHoy(base.salida)}), campo('Fecha de regreso', 'regreso', base.regreso, {type: 'date', min: desdeHoy(base.regreso)})],
     campo('Pasajeros', 'pasajeros', base.pasajeros, {type: 'number', min: 1, max: 99}),
     campo('Conductor', 'conductor', base.conductor), campo('Vehículo o placa', 'vehiculo', base.vehiculo),
     armado ? null : [lista('Moneda', 'moneda', base.moneda, [['USD', 'Dólares'], ['HNL', 'Lempiras']]),
@@ -221,6 +225,7 @@ function editarViaje(v) {
     exigir(cliente || f.clienteNuevo.trim(), 'Elige un cliente o escribe su nombre.');
     exigir(!f.regreso || !f.salida || f.regreso >= f.salida, 'El regreso no puede ser antes de la salida.');
     if (armado) Object.assign(f, {precio: v.precio / 100, moneda: v.moneda, origen: v.origen, destino: v.destino, ida: v.ida, salida: v.salida, regreso: v.regreso});
+    exigir(!fechaPasada(f.salida, v?.salida) && !fechaPasada(f.regreso, v?.regreso), AVISO_FECHA);
     const precio = aCentavos(f.precio);
     exigir(nuevo || precio >= cobrado(v), 'El precio no puede ser menor que lo ya cobrado.');
     exigir(nuevo || f.emisor === v.emisor || !v.cobros.length, 'Ya tiene cobros: no se puede cambiar quién factura.');
@@ -482,11 +487,12 @@ function editarLinea(l, tipo = l.tipo) {
       : campo('Qué se cobra', 'nombre', x.nombre, {required: true, maxlength: 80, ancho: true, placeholder: 'Peaje, espera, parada…'}),
     campo(tipo === 'dia' ? 'Cuántos días' : 'Cuántas veces', 'n', x.n, {type: 'number', min: 1, max: 99, required: true}),
     campo(ruta ? 'Precio de cada viaje (L)' : 'Precio de cada uno (L)', 'precio', x.precio ? x.precio / 100 : '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true}),
-    tipo === 'extra' ? null : campo('Fecha (si es otro día)', 'salida', x.salida, {type: 'date'}),
-    ruta ? campo('Regreso (si es otro día)', 'regreso', x.regreso, {type: 'date'}) : null
+    tipo === 'extra' ? null : campo('Fecha (si es otro día)', 'salida', x.salida, {type: 'date', min: desdeHoy(x.salida)}),
+    ruta ? campo('Regreso (si es otro día)', 'regreso', x.regreso, {type: 'date', min: desdeHoy(x.regreso)}) : null
   ], f => {
     const datos = {...f, n: Math.min(99, Math.max(1, Math.round(Number(f.n)) || 1)), precio: aCentavos(f.precio)};
     exigir(datos.precio > 0, 'Escribe el precio.');
+    exigir(!fechaPasada(f.salida, x.salida) && !fechaPasada(f.regreso, x.regreso), AVISO_FECHA);
     if (ruta) {
       datos.ida = Boolean(f.ida);
       if (!datos.ida) datos.regreso = '';
@@ -534,6 +540,8 @@ function terminarNuevo(cobrar) {
   /* El viaje principal va primero. */
   lineas.unshift(...lineas.splice(i, 1));
   if (lineas.some(l => l.ida && l.salida && l.regreso && l.regreso < l.salida)) return decir('El regreso no puede ser antes de la salida.', true);
+  const antes = viejo ? [viejo.salida, viejo.regreso, ...(viejo.lineas || []).flatMap(l => [l.salida, l.regreso])] : [];
+  if (lineas.some(l => fechaPasada(l.salida, ...antes) || fechaPasada(l.regreso, ...antes))) return decir(AVISO_FECHA, true);
   const datos = {emisor: b.emisor, cliente: b.cliente, origen: r.origen, destino: r.destino, ida, salida: lineas[0].salida, regreso: ida ? lineas[0].regreso : '', pasajeros: b.pasajeros, moneda: 'HNL', precio: totalDe(lineas), impuesto: b.impuesto, lineas};
   if (r.tipo === 'dia') datos.dias = r.n;
   let v = viejo;
@@ -580,6 +588,16 @@ function pantallaNuevo() {
   const r = b.items.find(l => l.tipo !== 'extra'), total = totalDe(b.items);
   const base = b.impuesto === 'gravado' ? Math.round(total / 1.15) : 0;
   const poner = (k, tipo) => ({onchange: e => { b[k] = tipo === 'n' ? Math.min(99, Math.max(1, Math.round(Number(e.target.value)) || 1)) : e.target.value; if (k === 'emisor') b.impuesto = emisorDe(b.emisor).impuesto || 'exento'; alSalir(e.target.id); }});
+  /* Al teclear el año pasan valores como 0020: se espera a que esté completo. */
+  const ponerFecha = k => {
+    const leer = e => {
+      const f = e.target.value;
+      if (f === b[k]) return;
+      if (fechaPasada(f, viejo?.[k])) { decir(AVISO_FECHA, true); f.startsWith('0') || (b[k] = ''); } else b[k] = f;
+      alSalir(e.target.id);
+    };
+    return {onchange: e => { if (!e.target.value.startsWith('0')) leer(e); }, onblur: leer};
+  };
   const cliente = el('select', {id: 'cliente', onchange: e => {
     if (e.target.value !== '+') { b.cliente = e.target.value; return; }
     e.target.value = b.cliente;
@@ -595,8 +613,8 @@ function pantallaNuevo() {
     el('div', {class: 'datos'},
       db.emisores.length > 1 && !viejo?.cobros.length ? el('label', {class: 'ancho'}, 'Factura a nombre de', quien) : null,
       el('label', {class: 'ancho'}, 'Cliente', cliente),
-      el('label', {}, 'Salida', el('input', {type: 'date', id: 'salida', value: b.salida, ...poner('salida')})),
-      r?.tipo === 'ruta' && r.ida ? el('label', {}, 'Regreso', el('input', {type: 'date', id: 'regreso', value: b.regreso, min: b.salida || null, ...poner('regreso')})) : null,
+      el('label', {}, 'Salida', el('input', {type: 'date', id: 'salida', value: b.salida, min: desdeHoy(b.salida), ...ponerFecha('salida')})),
+      r?.tipo === 'ruta' && r.ida ? el('label', {}, 'Regreso', el('input', {type: 'date', id: 'regreso', value: b.regreso, min: b.salida && b.salida > hoy() ? b.salida : desdeHoy(b.regreso), ...ponerFecha('regreso')})) : null,
       el('label', {}, 'Pasajeros', el('input', {type: 'number', id: 'pasajeros', min: 1, max: 99, value: b.pasajeros, ...poner('pasajeros', 'n')}))),
     el('div', {class: 'segmento', role: 'group', 'aria-label': 'Impuesto'}, [['exento', 'Exento'], ['gravado', 'ISV 15 %'], ['sin', 'Sin desglosar']].map(([k, t]) =>
       boton(t, () => { b.impuesto = k; pintar('imp-' + k); }, {id: 'imp-' + k, 'aria-pressed': String(b.impuesto === k)}))),
