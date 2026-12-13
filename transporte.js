@@ -201,24 +201,26 @@ const numeroViaje = e => e.sigla + '-TRP-' + String(e.cotizacion).padStart(4, '0
 
 function editarViaje(v) {
   const nuevo = !v;
+  const armado = !nuevo && porLineas(v);
   const base = v || {emisor: filtro === 'todos' ? db.emisores[0].id : filtro, cliente: '', fecha: hoy(), moneda: 'USD', precio: 0, anticipo: 50, pasajeros: 1, origen: '', destino: '', ida: true};
   dialogo(nuevo ? 'Nueva cotización' : 'Editar ' + v.numero, [
     lista('Factura a nombre de', 'emisor', base.emisor, db.emisores.map(e => [e.id, e.nombre])),
     lista('Cliente', 'cliente', base.cliente, [['', '— nuevo cliente —'], ...db.clientes.map(c => [c.id, c.nombre])]),
     campo('Si es nuevo, escribe su nombre', 'clienteNuevo', ''),
-    campo('Salida desde', 'origen', base.origen, {required: true}), campo('Hacia', 'destino', base.destino, {required: true}),
-    lista('Recorrido', 'ida', base.ida ? '1' : '', [['1', 'Ida y regreso'], ['', 'Solo ida']]),
-    campo('Fecha de salida', 'salida', base.salida, {type: 'date'}), campo('Fecha de regreso', 'regreso', base.regreso, {type: 'date'}),
+    armado ? null : [campo('Salida desde', 'origen', base.origen, {required: true}), campo('Hacia', 'destino', base.destino, {required: true}),
+      lista('Recorrido', 'ida', base.ida ? '1' : '', [['1', 'Ida y regreso'], ['', 'Solo ida']]),
+      campo('Fecha de salida', 'salida', base.salida, {type: 'date'}), campo('Fecha de regreso', 'regreso', base.regreso, {type: 'date'})],
     campo('Pasajeros', 'pasajeros', base.pasajeros, {type: 'number', min: 1, max: 99}),
     campo('Conductor', 'conductor', base.conductor), campo('Vehículo o placa', 'vehiculo', base.vehiculo),
-    lista('Moneda', 'moneda', base.moneda, [['USD', 'Dólares'], ['HNL', 'Lempiras']]),
-    campo('Precio total', 'precio', base.precio ? base.precio / 100 : '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true}),
+    armado ? null : [lista('Moneda', 'moneda', base.moneda, [['USD', 'Dólares'], ['HNL', 'Lempiras']]),
+      campo('Precio total', 'precio', base.precio ? base.precio / 100 : '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true})],
     campo('Anticipo %', 'anticipo', base.anticipo, {type: 'number', min: 0, max: 100}),
     lista('Impuesto', 'impuesto', base.impuesto || emisorDe(base.emisor).impuesto || 'exento', Object.entries(IMPUESTOS))
   ], f => {
     let cliente = f.cliente;
     exigir(cliente || f.clienteNuevo.trim(), 'Elige un cliente o escribe su nombre.');
     exigir(!f.regreso || !f.salida || f.regreso >= f.salida, 'El regreso no puede ser antes de la salida.');
+    if (armado) Object.assign(f, {precio: v.precio / 100, moneda: v.moneda, origen: v.origen, destino: v.destino, ida: v.ida, salida: v.salida, regreso: v.regreso});
     const precio = aCentavos(f.precio);
     exigir(nuevo || precio >= cobrado(v), 'El precio no puede ser menor que lo ya cobrado.');
     exigir(nuevo || f.emisor === v.emisor || !v.cobros.length, 'Ya tiene cobros: no se puede cambiar quién factura.');
@@ -307,8 +309,17 @@ function agregarGasto(v) {
 
 /* ---------- Documentos para imprimir ---------- */
 const descripcion = 'Servicio de transporte privado de personal';
-const trayecto = v => v.mes ? v.servicio + ' · ' + nombreMes(v.mes) : v.dias ? 'Servicio por día · ' + v.origen : v.origen + (v.ida ? ' ⇄ ' : ' → ') + v.destino;
-const rutas = v => v.mes ? ['Mensualidad de ' + nombreMes(v.mes), v.origen + ' ⇄ ' + v.destino] : v.dias ? ['Servicio por día en ' + v.origen + ': ' + v.dias + (v.dias === 1 ? ' día' : ' días') + (v.salida ? ', desde ' + fecha(v.salida) : '')]
+/* Viajes armados por renglones: {tipo: ruta|dia|extra, nombre, origen, destino, ida, n, precio, salida, regreso}. Los antiguos no tienen tipo. */
+const porLineas = v => Boolean(v.lineas?.[0]?.tipo);
+const nombreLinea = l => l.tipo === 'ruta' ? l.origen + (l.ida ? ' ⇄ ' : ' → ') + l.destino : l.nombre;
+const veces = l => (l.n > 1 ? l.n + ' × ' : '') + nombreLinea(l);
+const fechasLinea = l => [l.salida && (l.ida ? 'ida ' : '') + fecha(l.salida), l.ida && l.regreso && 'regreso ' + fecha(l.regreso)].filter(Boolean).join(', ');
+function trayectoLineas(v) {
+  const viajes = v.lineas.filter(l => l.tipo !== 'extra');
+  return veces(viajes[0]) + (viajes.length > 1 ? ' y ' + (viajes.length - 1) + ' más' : '');
+}
+const trayecto = v => v.mes ? v.servicio + ' · ' + nombreMes(v.mes) : porLineas(v) ? trayectoLineas(v) : v.dias ? 'Servicio por día · ' + v.origen : v.origen + (v.ida ? ' ⇄ ' : ' → ') + v.destino;
+const rutas = v => v.mes ? ['Mensualidad de ' + nombreMes(v.mes), v.origen + ' ⇄ ' + v.destino] : porLineas(v) ? v.lineas.map(l => veces(l) + (fechasLinea(l) ? ' (' + fechasLinea(l) + ')' : '')) : v.dias ? ['Servicio por día en ' + v.origen + ': ' + v.dias + (v.dias === 1 ? ' día' : ' días') + (v.salida ? ', desde ' + fecha(v.salida) : '')]
   : ['Ida: ' + v.origen + ' → ' + v.destino + (v.salida ? ' (' + fecha(v.salida) + ')' : ''),
     v.ida ? 'Retorno: ' + v.destino + ' → ' + v.origen + (v.regreso ? ' (' + fecha(v.regreso) + ')' : '') : null].filter(Boolean);
 const PRESENTACION = 'Por medio de la presente, ponemos a su disposición nuestra propuesta económica para brindar el servicio de transporte de personal, con puntualidad, comodidad y seguridad durante todo el recorrido.';
@@ -324,6 +335,13 @@ function renglones(v) {
   const sigla = emisorDe(v.emisor).sigla, [principal, ...extras] = v.lineas?.length ? v.lineas : [{n: 1, precio: v.precio}];
   const filas = [];
   if (v.meses) return [{cod: sigla + '-TRP-MES', que: v.servicio + ', ' + nombreMes(v.inicio) + ' a ' + nombreMes(v.fin) + ' (precio por mes)', ruta: v.origen + ' ⇄ ' + v.destino, n: v.meses, precio: v.precio / v.meses}];
+  if (porLineas(v)) return v.lineas.flatMap(l => {
+    if (l.tipo === 'extra') return {cod: sigla + '-EXT', que: 'Servicio adicional', ruta: l.nombre, n: l.n, precio: l.precio};
+    if (l.tipo === 'dia') return {cod: sigla + '-TRP-DIA', que: 'Servicio por día' + (l.salida ? ', desde ' + diaSemana(l.salida) : ''), ruta: l.nombre + ' · ' + l.origen, n: l.n, precio: l.precio};
+    const ida = l.ida ? Math.ceil(l.precio / 2) : l.precio;
+    return [{cod: sigla + '-TRP-IDA', que: 'Viaje de ida' + (l.salida ? ': ' + diaSemana(l.salida) : ''), ruta: l.origen + ' → ' + l.destino, n: l.n, precio: ida},
+      l.ida ? {cod: sigla + '-TRP-RET', que: 'Viaje de retorno' + (l.regreso ? ': ' + diaSemana(l.regreso) : ''), ruta: l.destino + ' → ' + l.origen, n: l.n, precio: l.precio - ida} : null].filter(Boolean);
+  });
   if (v.dias) filas.push({cod: sigla + '-TRP-DIA', que: 'Servicio por día' + (v.salida ? ', desde ' + diaSemana(v.salida) : ''), ruta: v.origen, n: principal.n, precio: principal.precio});
   else {
     const ida = v.ida ? Math.ceil(principal.precio / 2) : principal.precio;
@@ -346,7 +364,7 @@ function cotizacion(v) {
     el('header', {}, el('h2', {}, e.nombre), el('p', {}, v.meses ? v.servicio : e.lema || 'Servicio de transporte privado de personal'), e.ciudad ? el('p', {}, e.ciudad) : null),
     el('div', {class: 'rotulo'}, el('h3', {}, v.meses ? 'Propuesta de servicio mensual' : 'Cotización de servicio de transporte'), el('p', {}, v.meses ? 'Contrato número' : 'Cotización número', el('strong', {}, v.numero))),
     el('dl', {class: 'fichas'}, dato('Cliente', c.nombre), dato('Fecha', fecha(v.fecha)),
-      dato('Servicio', v.meses ? v.servicio + ', mensual' : 'Transporte de personal, ' + (v.dias ? 'por día' : v.ida ? 'ida y retorno' : 'solo ida')), dato('N.º cliente', c.codigo || '—'),
+      dato('Servicio', v.meses ? v.servicio + ', mensual' : 'Transporte de personal, ' + (porLineas(v) && v.lineas.filter(l => l.tipo !== 'extra').reduce((t, l) => t + l.n, 0) > 1 ? 'varios servicios' : v.dias ? 'por día' : v.ida ? 'ida y retorno' : 'solo ida')), dato('N.º cliente', c.codigo || '—'),
       dato('Modalidad', 'Transporte privado · ' + (v.moneda === 'USD' ? 'Dólares (USD)' : 'Lempiras')), dato('Pasajeros', String(v.pasajeros)),
       unidad ? dato('Unidad', unidad) : null, c.contacto ? dato('Atención', c.contacto) : null),
     el('table', {}, el('thead', {}, el('tr', {}, ['Cód.', 'Descripción del servicio', 'Cant.', 'Precio unitario', 'Precio total'].map(t => el('th', {scope: 'col'}, t)))),
@@ -377,7 +395,7 @@ function factura(v, cobro) {
       el('div', {class: 'num'}, el('strong', {}, 'Factura'), el('small', {}, facturaNum(e, cobro.factura)), el('small', {}, fecha(cobro.fecha)))),
     el('p', {class: 'cai'}, 'CAI ' + (e.cai || 'XXXX')),
     el('div', {class: 'para'}, el('small', {}, 'Cliente'), el('b', {}, c.nombre), el('small', {}, 'R.T.N. ' + (c.rtn || 'XXXX'))),
-    el('div', {class: 'linea'}, el('div', {}, el('b', {}, v.servicio || descripcion), el('small', {}, concepto), rutas(v).map(r => el('small', {}, r)), v.lineas?.length > 1 ? el('small', {}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null), el('b', {class: 'num'}, dinero(total, v.moneda))),
+    el('div', {class: 'linea'}, el('div', {}, el('b', {}, v.servicio || descripcion), el('small', {}, concepto), rutas(v).map(r => el('small', {}, r)), !porLineas(v) && v.lineas?.length > 1 ? el('small', {}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null), el('b', {class: 'num'}, dinero(total, v.moneda))),
     el('dl', {},
       v.impuesto === 'gravado' ? [fila('Importe gravado 15 %', base), fila('ISV 15 %', total - base)] : null,
       v.impuesto === 'exento' ? fila('Importe exento', total) : null,
@@ -430,45 +448,117 @@ function filaViaje(v) {
 const cifra = (titulo, valor, clase, nota) => el('div', {class: 'cifra ' + (clase || '')}, el('span', {}, titulo), el('strong', {}, valor), nota ? el('span', {}, nota) : null);
 
 /* ---------- Nuevo viaje: tarjetas a la izquierda, cuenta a la derecha ---------- */
-const enBlanco = () => ({emisor: db.emisores[0].id, ruta: null, n: 1, ida: true, extras: {}, cliente: '', salida: '', regreso: '', pasajeros: 1, impuesto: db.emisores[0].impuesto || 'exento'});
+const enBlanco = () => ({emisor: db.emisores[0].id, items: [], ida: true, cliente: '', salida: '', regreso: '', pasajeros: 1, impuesto: db.emisores[0].impuesto || 'exento'});
 const tarifaDe = id => db.tarifas.find(t => t.id === id);
 const sinTildes = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-function lineasNuevo() {
-  const b = viajeNuevo, r = tarifaDe(b.ruta), salen = [];
-  if (r) salen.push({nombre: r.tipo === 'dia' ? r.nombre : r.origen + (b.ida ? ' ⇄ ' : ' → ') + r.destino, n: r.tipo === 'dia' ? b.n : 1, precio: r.tipo === 'dia' || !b.ida ? r.precio : r.precio * 2});
-  for (const [id, n] of Object.entries(b.extras)) { const t = tarifaDe(id); if (t && n) salen.push({id, nombre: t.nombre, n, precio: t.precio}); }
-  return salen;
-}
+/* Al salir de un campo tocando un botón, se redibuja después del toque: si no, el botón desaparece antes de responder. */
+let apretado = false, pendiente = null;
+window.addEventListener('mousedown', () => { apretado = true; }, true);
+window.addEventListener('mouseup', () => { apretado = false; if (pendiente) setTimeout(() => { pendiente?.(); pendiente = null; }, 0); }, true);
+const alSalir = id => { if (apretado) pendiente = () => pintar(); else pintar(id); };
+const totalDe = items => items.reduce((t, l) => t + l.precio * l.n, 0);
+/* Tocar otra vez la misma tarjeta suma uno más; tocar otra agrega otro destino. */
 function tocar(t) {
-  const b = viajeNuevo;
-  if (t.tipo === 'extra') b.extras[t.id] = Math.min(99, (b.extras[t.id] || 0) + 1);
-  else if (b.ruta === t.id && t.tipo === 'dia') b.n = Math.min(60, b.n + 1);
-  else { b.ruta = t.id; b.n = 1; }
+  const b = viajeNuevo, ya = b.items.findLast(l => l.tarifa === t.id);
+  if (ya) ya.n = Math.min(99, ya.n + 1);
+  else b.items.push({id: nuevoId(), tarifa: t.id, tipo: t.tipo, nombre: t.nombre, origen: t.origen, destino: t.destino, ida: t.tipo === 'ruta' && b.ida, n: 1, precio: t.tipo === 'ruta' && b.ida ? t.precio * 2 : t.precio, salida: '', regreso: ''});
   campana();
   pintar('t-' + t.id);
 }
+function cambiarIda(l, ida) {
+  if (l.ida === ida) return;
+  l.precio = ida ? l.precio * 2 : Math.round(l.precio / 2);
+  l.ida = viajeNuevo.ida = ida;
+  if (!ida) l.regreso = '';
+  pintar('ida' + ida + l.id);
+}
+/* Renglón escrito a mano, o cambios a uno que ya está. */
+function editarLinea(l, tipo = l.tipo) {
+  const x = l || {tipo, nombre: '', origen: db.tarifas.find(t => t.origen)?.origen || '', destino: '', ida: viajeNuevo.ida, n: 1, precio: 0, salida: '', regreso: ''};
+  const ruta = tipo === 'ruta';
+  dialogo(l ? 'Cambiar ' + nombreLinea(l) : ruta ? 'Otro viaje' : 'Otro cobro', [
+    ruta ? [campo('Desde', 'origen', x.origen, {required: true, maxlength: 60}), campo('Hasta', 'destino', x.destino, {required: true, maxlength: 60}),
+      lista('Recorrido', 'ida', x.ida ? '1' : '', [['1', 'Ida y regreso'], ['', 'Solo ida']])]
+      : campo('Qué se cobra', 'nombre', x.nombre, {required: true, maxlength: 80, ancho: true, placeholder: 'Peaje, espera, parada…'}),
+    campo(tipo === 'dia' ? 'Cuántos días' : 'Cuántas veces', 'n', x.n, {type: 'number', min: 1, max: 99, required: true}),
+    campo(ruta ? 'Precio de cada viaje (L)' : 'Precio de cada uno (L)', 'precio', x.precio ? x.precio / 100 : '', {type: 'number', min: 0.01, max: 9999999, step: 0.01, required: true}),
+    tipo === 'extra' ? null : campo('Fecha (si es otro día)', 'salida', x.salida, {type: 'date'}),
+    ruta ? campo('Regreso (si es otro día)', 'regreso', x.regreso, {type: 'date'}) : null
+  ], f => {
+    const datos = {...f, n: Math.min(99, Math.max(1, Math.round(Number(f.n)) || 1)), precio: aCentavos(f.precio)};
+    exigir(datos.precio > 0, 'Escribe el precio.');
+    if (ruta) {
+      datos.ida = Boolean(f.ida);
+      if (!datos.ida) datos.regreso = '';
+      exigir(!datos.regreso || !datos.salida || datos.regreso >= datos.salida, 'El regreso no puede ser antes de la salida.');
+      datos.nombre = datos.destino;
+    }
+    if (l) Object.assign(l, datos);
+    else viajeNuevo.items.push({origen: '', destino: '', ida: false, salida: '', regreso: '', ...datos, id: nuevoId(), tipo});
+  }, l ? 'Guardar' : 'Agregar');
+}
+function renglonNuevo(l) {
+  const b = viajeNuevo, quitar = () => { b.items = b.items.filter(x => x !== l); pintar(); };
+  const nombre = nombreLinea(l);
+  return el('li', {},
+    el('div', {class: 'que'}, el('span', {}, nombre, fechasLinea(l) ? el('small', {}, fechasLinea(l)) : null), el('strong', {}, dinero(l.precio * l.n, 'HNL'))),
+    l.tipo === 'ruta' ? el('div', {class: 'segmento', role: 'group', 'aria-label': 'Recorrido de ' + nombre}, [[false, 'Solo ida'], [true, 'Ida y regreso']].map(([x, t]) =>
+      boton(t, () => cambiarIda(l, x), {id: 'ida' + x + l.id, 'aria-pressed': String(l.ida === x)}))) : null,
+    el('div', {class: 'ajuste'},
+      el('span', {class: 'paso'}, boton('−', () => { if (l.n > 1) { l.n--; pintar('menos' + l.id); } else quitar(); }, {id: 'menos' + l.id, 'aria-label': 'Quitar uno de ' + nombre}), el('b', {}, String(l.n)),
+        boton('+', () => { l.n = Math.min(99, l.n + 1); pintar('mas' + l.id); }, {id: 'mas' + l.id, 'aria-label': 'Agregar otro ' + nombre})),
+      el('label', {}, 'Precio c/u', el('input', {type: 'number', id: 'precio' + l.id, min: 0.01, max: 9999999, step: 0.01, inputmode: 'decimal', value: (l.precio / 100).toFixed(2), 'aria-label': 'Precio de cada ' + nombre,
+        onchange: e => { const x = aCentavos(e.target.value); if (x > 0 && x <= 999999900) l.precio = x; else decir('Escribe un precio mayor que cero.', true); alSalir('precio' + l.id); }})),
+      boton('✎', () => editarLinea(l), {class: 'chico', title: 'Cambiar', 'aria-label': 'Cambiar ' + nombre}), boton('✕', quitar, {class: 'chico', title: 'Quitar', 'aria-label': 'Quitar ' + nombre})));
+}
+/* Abre un viaje ya guardado en la misma pantalla para cambiar destinos, cantidades y precios. */
+function cambiarViaje(v) {
+  const [uno, ...otros] = v.lineas?.length ? v.lineas : [{n: 1, precio: v.precio}];
+  const items = porLineas(v) ? v.lineas.map(l => ({...l, id: nuevoId()})) : [
+    {id: nuevoId(), tipo: v.dias ? 'dia' : 'ruta', nombre: v.dias ? 'Servicio por día' : v.destino, origen: v.origen, destino: v.destino, ida: !v.dias && v.ida, n: uno.n, precio: uno.precio, salida: '', regreso: ''},
+    ...otros.map(l => ({id: nuevoId(), tipo: 'extra', origen: '', destino: '', ida: false, salida: '', regreso: '', ...l}))];
+  /* La fecha del primer viaje vive en la cuenta, no en el renglón. */
+  const primero = items.find(l => l.tipo !== 'extra');
+  if (primero) primero.salida = primero.regreso = '';
+  viajeNuevo = {...enBlanco(), editando: v.id, items, emisor: v.emisor, cliente: v.cliente, salida: v.salida || '', regreso: v.regreso || '', pasajeros: v.pasajeros, impuesto: v.impuesto || 'exento'};
+  location.hash = 'nuevo';
+}
 function terminarNuevo(cobrar) {
-  const b = viajeNuevo, r = tarifaDe(b.ruta), lineas = lineasNuevo();
-  if (!r) return decir('Toca primero una ruta o un servicio por día.', true);
+  const b = viajeNuevo, r = b.items.find(l => l.tipo !== 'extra'), viejo = b.editando && db.viajes.find(v => v.id === b.editando);
+  if (!r) return decir('Agrega primero un viaje o un servicio por día.', true);
   if (!b.cliente) { decir('Elige el cliente del viaje.', true); document.getElementById('cliente').focus(); return; }
-  const ida = r.tipo === 'ruta' && b.ida;
-  if (ida && b.salida && b.regreso && b.regreso < b.salida) return decir('El regreso no puede ser antes de la salida.', true);
-  const v = crearViaje({emisor: b.emisor, cliente: b.cliente, origen: r.origen, destino: r.destino, ida, ...(r.tipo === 'dia' ? {dias: b.n} : {}), salida: b.salida, regreso: ida ? b.regreso : '',
-    pasajeros: b.pasajeros, conductor: '', vehiculo: '', moneda: 'HNL', precio: lineas.reduce((s, l) => s + l.precio * l.n, 0), anticipo: 50, impuesto: b.impuesto, lineas: lineas.map(({nombre, n, precio}) => ({nombre, n, precio}))});
+  const ida = r.tipo === 'ruta' && r.ida;
+  const lineas = b.items.map(({id, ...l}) => ({...l})), i = b.items.indexOf(r);
+  lineas[i].salida ||= b.salida;
+  if (ida) lineas[i].regreso ||= b.regreso;
+  /* El viaje principal va primero. */
+  lineas.unshift(...lineas.splice(i, 1));
+  if (lineas.some(l => l.ida && l.salida && l.regreso && l.regreso < l.salida)) return decir('El regreso no puede ser antes de la salida.', true);
+  const datos = {emisor: b.emisor, cliente: b.cliente, origen: r.origen, destino: r.destino, ida, salida: lineas[0].salida, regreso: ida ? lineas[0].regreso : '', pasajeros: b.pasajeros, moneda: 'HNL', precio: totalDe(lineas), impuesto: b.impuesto, lineas};
+  if (r.tipo === 'dia') datos.dias = r.n;
+  let v = viejo;
+  if (viejo) {
+    if (datos.precio < cobrado(viejo)) return decir('Ya cobraste ' + dinero(cobrado(viejo), 'HNL') + ': el total no puede ser menor.', true);
+    delete viejo.dias;
+    Object.assign(viejo, datos);
+    if (viejo.estado === 'realizado' && saldo(viejo)) viejo.estado = 'confirmado';
+  } else v = crearViaje({...datos, conductor: '', vehiculo: '', anticipo: 50});
   if (!guardar()) return;
   viajeNuevo = enBlanco();
   location.hash = 'viaje/' + v.id;
-  decir('Cotización ' + v.numero + ' guardada');
+  decir(viejo ? v.numero + ' actualizado' : 'Cotización ' + v.numero + ' guardada');
+  if (viejo) return;
   if (cobrar) registrarCobro(v);
   else verCotizacion(v);
 }
 function pantallaNuevo() {
   viajeNuevo ||= enBlanco();
   const b = viajeNuevo;
-  if (b.ruta && !tarifaDe(b.ruta)) b.ruta = null;
+  const viejo = b.editando && db.viajes.find(v => v.id === b.editando);
+  if (b.editando && !viejo) { viajeNuevo = enBlanco(); return pantallaNuevo(); }
   const tarjetas = db.tarifas.map((t, i) => {
-    const n = t.tipo === 'extra' ? b.extras[t.id] : b.ruta === t.id ? (t.tipo === 'dia' ? b.n : 1) : 0;
-    const nodo = boton([el('i', {class: 'emoji tono' + (i % 6 + 1), 'aria-hidden': 'true'}, t.emoji), n ? el('b', {class: 'puesto'}, t.tipo === 'ruta' ? '✓' : String(n)) : null,
+    const n = b.items.reduce((x, l) => x + (l.tarifa === t.id ? l.n : 0), 0);
+    const nodo = boton([el('i', {class: 'emoji tono' + (i % 6 + 1), 'aria-hidden': 'true'}, t.emoji), n ? el('b', {class: 'puesto'}, String(n)) : null,
       el('strong', {}, t.nombre), el('span', {}, dinero(t.precio, 'HNL')),
       el('small', {}, t.tipo === 'ruta' ? 'Solo ida, desde ' + t.origen : t.tipo === 'dia' ? 'Por día' : 'Extra')
     ], () => tocar(t), {class: 'producto' + (n ? ' elegido' : ''), id: 't-' + t.id});
@@ -487,9 +577,9 @@ function pantallaNuevo() {
   if (!categorias.includes(categoria)) categoria = 'Todos';
   filtrar();
 
-  const lineas = lineasNuevo(), r = tarifaDe(b.ruta), total = lineas.reduce((s, l) => s + l.precio * l.n, 0);
+  const r = b.items.find(l => l.tipo !== 'extra'), total = totalDe(b.items);
   const base = b.impuesto === 'gravado' ? Math.round(total / 1.15) : 0;
-  const poner = (k, tipo) => ({onchange: e => { b[k] = tipo === 'n' ? Math.min(99, Math.max(1, Math.round(Number(e.target.value)) || 1)) : e.target.value; if (k === 'emisor') b.impuesto = emisorDe(b.emisor).impuesto || 'exento'; pintar(e.target.id); }});
+  const poner = (k, tipo) => ({onchange: e => { b[k] = tipo === 'n' ? Math.min(99, Math.max(1, Math.round(Number(e.target.value)) || 1)) : e.target.value; if (k === 'emisor') b.impuesto = emisorDe(b.emisor).impuesto || 'exento'; alSalir(e.target.id); }});
   const cliente = el('select', {id: 'cliente', onchange: e => {
     if (e.target.value !== '+') { b.cliente = e.target.value; return; }
     e.target.value = b.cliente;
@@ -498,31 +588,27 @@ function pantallaNuevo() {
   cliente.value = b.cliente;
   const quien = el('select', {id: 'emisor', ...poner('emisor')}, db.emisores.map(e => el('option', {value: e.id}, e.nombre)));
   quien.value = b.emisor;
-  const menosMas = (l, menos, mas) => el('span', {class: 'paso'}, boton('−', menos, {'aria-label': 'Quitar uno de ' + l.nombre}), el('b', {}, String(l.n)), boton('+', mas, {'aria-label': 'Agregar otro ' + l.nombre}));
   const cuenta = el('aside', {class: 'cuenta', id: 'cuenta', 'aria-label': 'Viaje en proceso'},
-    el('h2', {}, 'Viaje en proceso'), el('p', {class: 'numero'}, numeroViaje(emisorDe(b.emisor))),
-    lineas.length ? el('ul', {}, lineas.map(l => el('li', {}, el('span', {}, l.nombre),
-      l.id ? menosMas(l, () => { b.extras[l.id]--; pintar(); }, () => tocar(tarifaDe(l.id)))
-        : r.tipo === 'dia' ? menosMas(l, () => { b.n > 1 ? b.n-- : b.ruta = null; pintar(); }, () => tocar(r))
-          : boton('✕', () => { b.ruta = null; pintar(); }, {class: 'quitar', 'aria-label': 'Quitar ' + l.nombre}),
-      el('strong', {}, dinero(l.precio * l.n, 'HNL'))))) : el('p', {class: 'vacio'}, 'Toca una ruta para empezar.'),
-    r?.tipo === 'ruta' ? el('div', {class: 'segmento', role: 'group', 'aria-label': 'Recorrido'},
-      [[false, 'Solo ida'], [true, 'Ida y regreso']].map(([x, t]) => boton(t, () => { b.ida = x; pintar('ida' + x); }, {id: 'ida' + x, 'aria-pressed': String(b.ida === x)}))) : null,
+    el('h2', {}, viejo ? 'Cambiando el viaje' : 'Viaje en proceso'), el('p', {class: 'numero'}, viejo ? viejo.numero : numeroViaje(emisorDe(b.emisor))),
+    b.items.length ? el('ul', {}, b.items.map(renglonNuevo)) : el('p', {class: 'vacio'}, 'Toca una ruta para empezar. Tócala otra vez para sumar otro viaje.'),
+    el('div', {class: 'acciones par mano'}, boton('+ Otro viaje', () => editarLinea(null, 'ruta')), boton('+ Otro cobro', () => editarLinea(null, 'extra'))),
     el('div', {class: 'datos'},
-      db.emisores.length > 1 ? el('label', {class: 'ancho'}, 'Factura a nombre de', quien) : null,
+      db.emisores.length > 1 && !viejo?.cobros.length ? el('label', {class: 'ancho'}, 'Factura a nombre de', quien) : null,
       el('label', {class: 'ancho'}, 'Cliente', cliente),
       el('label', {}, 'Salida', el('input', {type: 'date', id: 'salida', value: b.salida, ...poner('salida')})),
-      r?.tipo === 'ruta' && b.ida ? el('label', {}, 'Regreso', el('input', {type: 'date', id: 'regreso', value: b.regreso, min: b.salida || null, ...poner('regreso')})) : null,
+      r?.tipo === 'ruta' && r.ida ? el('label', {}, 'Regreso', el('input', {type: 'date', id: 'regreso', value: b.regreso, min: b.salida || null, ...poner('regreso')})) : null,
       el('label', {}, 'Pasajeros', el('input', {type: 'number', id: 'pasajeros', min: 1, max: 99, value: b.pasajeros, ...poner('pasajeros', 'n')}))),
     el('div', {class: 'segmento', role: 'group', 'aria-label': 'Impuesto'}, [['exento', 'Exento'], ['gravado', 'ISV 15 %'], ['sin', 'Sin desglosar']].map(([k, t]) =>
       boton(t, () => { b.impuesto = k; pintar('imp-' + k); }, {id: 'imp-' + k, 'aria-pressed': String(b.impuesto === k)}))),
     el('p', {class: 'nota'}, b.impuesto === 'gravado' ? 'Ojo: llevar pasajeros por tierra es exento. Usa 15 % solo si tu contador lo indica.' : 'Llevar pasajeros por tierra es exento de ISV (art. 15 d).'),
     b.impuesto === 'sin' ? null : el('dl', {class: 'impuestos'}, (b.impuesto === 'exento' ? [['Exento', total]] : [['Gravado 15 %', base], ['ISV 15 % (incluido)', total - base]]).map(([k, x]) => el('div', {}, el('dt', {}, k), el('dd', {}, dinero(x, 'HNL'))))),
     el('p', {class: 'total'}, el('span', {}, 'Total'), el('strong', {}, dinero(total, 'HNL'))),
-    boton(r ? 'Confirmar y cobrar' : 'Elige una ruta', () => terminarNuevo(true), {class: 'principal grande', disabled: !r}),
-    el('div', {class: 'acciones par'}, boton('Solo cotizar', () => terminarNuevo(false), {disabled: !r}),
-      boton('Vaciar', () => { viajeNuevo = enBlanco(); pintar(); }, {disabled: !lineas.length})));
-  return [el('h1', {}, 'Nuevo viaje'), el('div', {class: 'venta'},
+    viejo && cobrado(viejo) ? el('p', {class: 'nota'}, 'Ya cobrado ' + dinero(cobrado(viejo), 'HNL') + ' · quedaría debiendo ' + dinero(Math.max(0, total - cobrado(viejo)), 'HNL')) : null,
+    boton(!r ? 'Agrega un viaje' : viejo ? 'Guardar cambios' : 'Confirmar y cobrar', () => terminarNuevo(true), {class: 'principal grande', disabled: !r}),
+    viejo ? el('div', {class: 'acciones'}, boton('Cancelar', () => { viajeNuevo = enBlanco(); location.hash = 'viaje/' + viejo.id; }))
+      : el('div', {class: 'acciones par'}, boton('Solo cotizar', () => terminarNuevo(false), {disabled: !r}),
+        boton('Vaciar', () => { viajeNuevo = enBlanco(); pintar(); }, {disabled: !b.items.length})));
+  return [el('h1', {}, viejo ? 'Cambiar ' + viejo.numero : 'Nuevo viaje'), el('div', {class: 'venta'},
     el('div', {},
       el('input', {type: 'search', class: 'buscador', placeholder: 'Buscar destino o servicio', 'aria-label': 'Buscar destino o servicio', value: busqueda, oninput: e => { busqueda = e.target.value; filtrar(); }}),
       el('div', {class: 'chips', role: 'group', 'aria-label': 'Categorías'}, categorias.map((c, i) => boton(c, () => { categoria = c; pintar('cat' + i); }, {id: 'cat' + i, 'aria-pressed': String(c === categoria)}))),
@@ -671,10 +757,10 @@ function pantallaViaje(v) {
   const texto = (v.mes ? 'Contrato ' : 'Cotización ') + v.numero + ' — ' + emisorDe(v.emisor).nombre + '\n' + rutas(v).join('\n') + '\nTotal: ' + dinero(v.precio, v.moneda) + (saldo(v) !== v.precio ? '\nSaldo pendiente: ' + dinero(saldo(v), v.moneda) : '');
   return [el('div', {class: 'titulo'}, el('h1', {}, c.nombre), v.mes ? boton('Ver contrato', () => { location.hash = 'contrato/' + v.contrato; }) : boton('Editar', () => editarViaje(v))),
     el('p', {class: 'sub'}, v.numero + ' · ' + emisorDe(v.emisor).nombre),
-    el('div', {class: 'tarjeta'}, rutas(v).map(r => el('div', {}, r)), v.lineas?.length > 1 ? el('p', {class: 'vacio'}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null,
+    el('div', {class: 'tarjeta'}, rutas(v).map(r => el('div', {}, r)), !porLineas(v) && v.lineas?.length > 1 ? el('p', {class: 'vacio'}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null,
       el('p', {class: 'vacio'}, [v.pasajeros + (v.pasajeros === 1 ? ' pasajero' : ' pasajeros'), v.conductor && 'Conductor: ' + v.conductor, v.vehiculo].filter(Boolean).join(' · ')),
       v.mes ? null : el('div', {class: 'rejilla'}, estado, v.moneda === 'USD' ? tasa : null),
-      el('div', {class: 'acciones'}, v.mes ? (v.cobros.some(x => !x.anulado) ? null : boton(anulado ? 'Sí cobrar este mes' : 'No cobrar este mes', () => { v.estado = anulado ? 'confirmado' : 'anulado'; guardar(); pintar(); })) : boton('Ver cotización', () => verCotizacion(v), {class: 'principal'}),
+      el('div', {class: 'acciones'}, !v.mes && v.moneda === 'HNL' && !anulado ? boton('Cambiar viajes o precios', () => cambiarViaje(v)) : null, v.mes ? (v.cobros.some(x => !x.anulado) ? null : boton(anulado ? 'Sí cobrar este mes' : 'No cobrar este mes', () => { v.estado = anulado ? 'confirmado' : 'anulado'; guardar(); pintar(); })) : boton('Ver cotización', () => verCotizacion(v), {class: 'principal'}),
         el('a', {class: 'boton', target: '_blank', rel: 'noopener noreferrer', href: 'https://wa.me/' + (c.telefono || '').replace(/\D/g, '') + '?text=' + encodeURIComponent(texto)}, 'Enviar por WhatsApp'),
         boton('Editar cliente', () => editarCliente(c)))),
     el('div', {class: 'cifras'},
