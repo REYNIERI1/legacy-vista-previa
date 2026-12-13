@@ -6,7 +6,8 @@
      caja      se compra por caja o rollo: {nombre, trae}
      tallas    [[nombre, existencia], …]
      lotes     [[lote, días que faltan para vencer, existencia], …]
-     receta    [[insumo, cantidad], …]: no tiene existencia propia */
+     receta    [[insumo, cantidad], …]: no tiene existencia propia
+     servicio  true: se cobra, pero no se cuenta en el inventario */
 const RUBROS = {
   cafeteria: {
     nombre: 'Cafetería', resumen: 'Recetas e insumos · Propina', negocio: 'Café La Cumbre', fondo: 50000,
@@ -39,7 +40,8 @@ const RUBROS = {
       ['Aceite 1 litro', 6200, 5100, 9, '🛢️', 'Abarrotes', 15],
       ['Jabón de baño', 2200, 1600, 24, '🧼', 'Limpieza', 15],
       ['Queso seco', 9500, 7200, 1800, '🧀', 'Por libra', 0, {unidad: 'lb'}],
-      ['Azúcar suelta', 1400, 1050, 4500, '🍚', 'Por libra', 0, {unidad: 'lb', caja: {nombre: 'Saco de 100 lb', trae: 10000}}]
+      ['Azúcar suelta', 1400, 1050, 4500, '🍚', 'Por libra', 0, {unidad: 'lb', caja: {nombre: 'Saco de 100 lb', trae: 10000}}],
+      ['Cerveza en lata', 4000, 3000, 24, '🍺', 'Bebidas', 18]
     ],
     clientes: ['Don Ramón', 'Niña Gloria'], proveedores: ['Distribuidora del Centro', 'Lácteos del Valle'],
     propio: ['medida', 'Vende por libra', 'vender']
@@ -99,7 +101,7 @@ const RUBROS = {
       ['Bujía', 9500, 5500, 24, '🔌', 'Motor', 15],
       ['Batería 12 V', 245000, 190000, 4, '🔋', 'Eléctrico', 15],
       ['Refrigerante 1 gal', 32000, 22000, 9, '🧊', 'Lubricantes', 15],
-      ['Mano de obra (hora)', 30000, 15000, 99, '🔧', 'Servicios', 15],
+      ['Mano de obra (hora)', 30000, 15000, 0, '🔧', 'Servicios', 15, {servicio: true}],
       ['Foco de vehículo', 12000, 7000, 5, '💡', 'Eléctrico', 15]
     ],
     clientes: ['Don Chepe (taxi)', 'Transportes del Sur'], proveedores: ['Importadora de repuestos', 'Lubricantes HN'],
@@ -119,8 +121,29 @@ const RUBROS = {
     ],
     clientes: ['Karla M.', 'Sofía R.'], proveedores: ['Mayorista de ropa', 'Calzado del Norte'],
     apartados: true, propio: ['apartado', 'Aparta una prenda', 'apartados']
+  },
+  /* Práctica de autoimpresor: un negocio que hoy llena talonario y empieza a facturar con sistema. */
+  autoimpresor: {
+    nombre: 'Autoimpresor', resumen: 'Clientes · Cotizaciones · Facturas · Anulaciones', negocio: 'Creaciones Mariela', fondo: 0, esAutoimpresor: true,
+    productos: [
+      ['Camiseta personalizada', 25000, 14000, 40, '👕', 'Productos', 15],
+      ['Taza personalizada', 18000, 9000, 24, '☕', 'Productos', 15],
+      ['Caja de regalo', 35000, 20000, 12, '🎁', 'Productos', 15],
+      ['Arreglo de globos', 60000, 28000, 8, '🎈', 'Productos', 15],
+      ['Canasta de granos', 45000, 33000, 10, '🧺', 'Productos', 0],
+      ['Diseño de logo', 150000, 0, 0, '🎨', 'Servicios', 15, {servicio: true}],
+      ['Decoración de evento', 850000, 300000, 0, '🎉', 'Servicios', 15, {servicio: true}],
+      ['Entrega a domicilio', 10000, 5000, 0, '🛵', 'Servicios', 15, {servicio: true}]
+    ],
+    clientes: ['Comercial El Roble', 'Colegio Nueva Luz', 'Ana Ejemplo'], proveedores: ['Proveedor local'],
+    propio: ['emisor', 'Pon los datos de tu negocio', 'fiscal']
   }
 };
+/* Clientes de ejemplo que ya traen su RTN (en equis: no es un número de verdad). */
+const CON_RTN = ['Taller Don Luis', 'Constructora Lempira', 'Oficina de enfrente', 'Clínica del barrio', 'Transportes del Sur', 'Comercial El Roble', 'Colegio Nueva Luz'];
+const LOGOS = {cafeteria: '☕', pulperia: '🏪', ferreteria: '🔩', comedor: '🍛', farmacia: '💊', taller: '🔧', boutique: '👗', autoimpresor: '🎀'};
+/* Si pasa de esta cantidad, la factura lleva siempre los datos del cliente (Acuerdo 481-2017, art. 11). */
+const TOPE_SIN_DATOS = 1000000;
 const MINIMO = 6;
 const UNIDADES = {lb: 'libra', m: 'metro'};
 
@@ -132,22 +155,42 @@ const importe = (valor, n, unidad) => unidad ? Math.round(valor * n / 100) : val
 const cantidad = (n, unidad) => unidad ? String(n / 100) + ' ' + unidad : String(n);
 const renglon = l => (l.unidad ? cantidad(l.n, l.unidad) + ' de ' : l.n + ' × ') + l.nombre;
 
-/* Los precios de venta incluyen ISV. Tasas de ejemplo: exento o 15 %.
+/* Los precios de venta incluyen ISV. Tasas de ejemplo: exento, 15 % o 18 %.
    Cada línea guarda nombre, precio y costo del momento, para que un cambio de precio no altere ventas viejas.
-   El descuento se reparte entre lo exento y lo gravado según su peso. */
+   El descuento se reparte entre los grupos según su peso. Lo exonerado ya viene sin impuesto. */
 const brutoDe = lineas => lineas.reduce((s, l) => s + importe(l.precio, l.n, l.unidad), 0);
 const costoDe = lineas => lineas.reduce((s, l) => s + importe(l.costo, l.n, l.unidad), 0);
 function desglose(lineas, descuento = 0) {
   const subtotal = brutoDe(lineas);
-  const libre = brutoDe(lineas.filter(l => !l.isv));
-  const alLibre = subtotal ? Math.round(descuento * libre / subtotal) : 0;
-  const conImpuesto = subtotal - libre - (descuento - alLibre);
-  const gravado = Math.round(conImpuesto / 1.15);
-  return {subtotal, descuento, exento: libre - alLibre, gravado, isv: conImpuesto - gravado, total: subtotal - descuento};
+  const suma = cual => brutoDe(lineas.filter(cual));
+  const parte = bruto => subtotal ? Math.round(descuento * bruto / subtotal) : 0;
+  const libre = suma(l => !l.isv && !l.exonerado), exon = suma(l => l.exonerado), alto = suma(l => l.isv === 18);
+  const exento = libre - parte(libre), exonerado = exon - parte(exon), con18 = alto - parte(alto);
+  const con15 = subtotal - descuento - exento - exonerado - con18;
+  const gravado = Math.round(con15 / 1.15), gravado18 = Math.round(con18 / 1.18);
+  return {subtotal, descuento, exento, exonerado, gravado, isv: con15 - gravado, gravado18, isv18: con18 - gravado18, total: subtotal - descuento};
+}
+const sinImpuesto = l => ({...l, precio: l.isv ? Math.round(l.precio / (1 + l.isv / 100)) : l.precio, exonerado: l.isv > 0, isv: 0});
+
+/* Importe en letras, como se escribe en la factura. */
+function enLetras(c) {
+  const U = ['', 'UN', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE', 'DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISÉIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE', 'VEINTE', 'VEINTIÚN', 'VEINTIDÓS', 'VEINTITRÉS', 'VEINTICUATRO', 'VEINTICINCO', 'VEINTISÉIS', 'VEINTISIETE', 'VEINTIOCHO', 'VEINTINUEVE'];
+  const D = ['', '', '', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
+  const C = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS', 'SEISCIENTOS', 'SETECIENTOS', 'OCHOCIENTOS', 'NOVECIENTOS'];
+  const menor = n => n < 30 ? U[n] : D[Math.floor(n / 10)] + (n % 10 ? ' Y ' + U[n % 10] : '');
+  const centena = n => n === 100 ? 'CIEN' : [C[Math.floor(n / 100)], menor(n % 100)].filter(Boolean).join(' ');
+  const n = Math.floor(c / 100);
+  const millones = Math.floor(n / 1e6), miles = Math.floor(n / 1000) % 1000, resto = n % 1000;
+  const texto = [millones && (millones === 1 ? 'UN MILLÓN' : centena(millones) + ' MILLONES'), miles && (miles === 1 ? 'MIL' : centena(miles) + ' MIL'), resto && centena(resto)].filter(Boolean).join(' ') || 'CERO';
+  return texto + (millones && !(n % 1e6) ? ' DE' : '') + (n === 1 ? ' LEMPIRA' : ' LEMPIRAS') + ' CON ' + String(c % 100).padStart(2, '0') + '/100';
 }
 const serie = (letras, n) => letras + String(n).padStart(6, '0');
-const numeroFactura = n => serie('PRAC-', n);
-const numeroNota = n => serie('NC-PRAC-', n);
+/* Mismo orden que una factura de verdad: establecimiento, punto de emisión, tipo (01 factura, 06 nota de crédito) y número. Las equis dicen que es práctica. */
+const fiscal = (tipo, n) => 'XXX-XXX-' + tipo + '-' + String(n).padStart(8, '0');
+const numeroFactura = n => fiscal('01', n);
+const numeroNota = n => fiscal('06', n);
+const CAI = 'XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XX';
+const tipoDocumento = d => d.length === 13 ? 'Identidad' : 'RTN';
 const numeroCotizacion = n => serie('COT-', n);
 const numeroOrden = n => serie('ORD-', n);
 
@@ -157,7 +200,7 @@ const diasEntre = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 
 function crearNegocio(id) {
   const rubro = RUBROS[id];
-  const clave = 'legacy.practica.v4.' + id;
+  const clave = 'legacy.practica.v5.' + id;
   let hoy = diaDe(Date.now());
 
   function exigir(ok, mensaje) { if (!ok) throw Error(mensaje); }
@@ -171,13 +214,16 @@ function crearNegocio(id) {
   }
   function inicial() {
     const estado = {
-      productos: rubro.productos.map(([nombre, precio, costo, , emoji, categoria, isv, extra], i) => ({nombre, precio, costo, emoji, categoria, isv, codigo: String(1001 + i), quitado: false, unidad: extra?.unidad || '', caja: extra?.caja || null, receta: extra?.receta || null,
+      productos: rubro.productos.map(([nombre, precio, costo, , emoji, categoria, isv, extra], i) => ({nombre, precio, costo, emoji, categoria, isv, codigo: String(1001 + i), quitado: false, unidad: extra?.unidad || '', caja: extra?.caja || null, receta: extra?.receta || null, servicio: Boolean(extra?.servicio),
         tallas: extra?.tallas ? extra.tallas.map(([t, n]) => ({nombre: t, n})) : null, lotes: extra?.lotes ? extra.lotes.map(([lote, dias, n]) => ({lote, vence: diaDe(hoy + 'T12:00', dias), n})) : null, hay: rubro.productos[i][3]})),
       insumos: (rubro.insumos || []).map(x => ({...x})),
       factura: 0, ventas: [], notas: [], cotizaciones: [],
       esperas: [], turnoEspera: 0,
       abiertas: [], numeroAbierta: 0, numeroOrden: 0, comandas: [],
-      clientes: rubro.clientes.map(nombre => ({nombre, saldo: 0})),
+      clientes: rubro.clientes.map(nombre => ({nombre, documento: CON_RTN.includes(nombre) ? 'X'.repeat(14) : '', telefono: '', correo: '', saldo: 0})),
+      emisor: {nombre: rubro.negocio, logo: LOGOS[id], direccion: 'Dirección inventada, Honduras', telefono: 'XXXX-XXXX', correo: 'correo@ejemplo', pie: '¡Gracias por su compra!'},
+      /* Autorizaciones de impresión: la que se usa y la que se pide antes de que venza. */
+      rangos: [{desde: 1, hasta: 100, limite: diaDe(hoy + 'T12:00', 45)}],
       proveedores: [...rubro.proveedores],
       turnos: [turnoNuevo(rubro.fondo)],
       hechos: {}
@@ -193,6 +239,7 @@ function crearNegocio(id) {
   }
   function hay(estado, i, v) {
     const p = estado.productos[i];
+    if (p.servicio) return 999;
     if (p.receta) return Math.min(...p.receta.map(([k, q]) => Math.floor(estado.insumos[k].n / q)));
     return p.tallas && v != null ? p.tallas[v].n : p.hay;
   }
@@ -201,6 +248,7 @@ function crearNegocio(id) {
     const p = estado.productos[l.i];
     const quedan = hay(estado, l.i, l.v);
     exigir(l.n <= quedan, (quedan ? 'Solo quedan ' + cantidad(quedan, p.unidad) : 'Ya no queda') + ' de ' + l.nombre + '.');
+    if (p.servicio) return;
     if (p.receta) p.receta.forEach(([k, q]) => { estado.insumos[k].n -= q * l.n; });
     else if (p.tallas) p.tallas[l.v].n -= l.n;
     else if (p.lotes) {
@@ -219,7 +267,7 @@ function crearNegocio(id) {
   }
   function meter(estado, l, n) {
     const p = estado.productos[l.i];
-    if (p.receta) return false;
+    if (p.receta || p.servicio) return false;
     if (p.tallas) p.tallas[l.v].n += n;
     else if (p.lotes && l.lotes) {
       for (let k = l.lotes.length - 1, falta = n; k >= 0 && falta; k--) {
@@ -237,6 +285,14 @@ function crearNegocio(id) {
     exigir(p && entero(n, p.unidad ? 99900 : 999), 'Cantidad no válida.');
     exigir(!p.tallas || p.tallas[v], 'Elige la talla de ' + p.nombre + '.');
     return {i, n, v: p.tallas ? v : null, nombre: p.nombre + (p.tallas ? ' (' + p.tallas[v].nombre + ')' : ''), precio: p.precio, costo: p.costo, isv: p.isv, unidad: p.unidad};
+  }
+  /* El rango que toca usar: el primero que no se ha acabado ni ha vencido. */
+  const rangoDe = estado => estado.rangos.find(x => x.hasta > estado.factura && x.limite >= hoy) || null;
+  const ventaDe = (estado, numero) => estado.ventas.find(v => v.numero === numero);
+  function documentoDe(texto) {
+    const d = limpio(texto, 30).replace(/[\s-]/g, '').toUpperCase();
+    exigir(!d || /^[\dX]{13,14}$/.test(d), 'El RTN lleva 14 números y la identidad 13.');
+    return d;
   }
   function cuentaDe(estado, e) {
     exigir(Array.isArray(e.lineas) && e.lineas.length > 0, 'Agrega al menos un producto.');
@@ -272,10 +328,39 @@ function crearNegocio(id) {
   /* Estos no tocan la caja: se pueden hacer aunque esté cerrada. */
   const LIBRES = {
     cliente(estado, e) {
-      const nombre = limpio(e.nombre, 41);
-      exigir(nombre.length >= 2 && nombre.length <= 40, 'El nombre debe tener entre 2 y 40 caracteres.');
-      exigir(!estado.clientes.some(c => c.nombre.toLowerCase() === nombre.toLowerCase()), 'Ese cliente ya existe.');
-      estado.clientes.push({nombre, saldo: 0});
+      const viejo = estado.clientes[e.i];
+      const nombre = limpio(e.nombre, 61);
+      exigir(nombre.length >= 2 && nombre.length <= 60, 'El nombre debe tener entre 2 y 60 caracteres.');
+      exigir(!estado.clientes.some(c => c !== viejo && c.nombre.toLowerCase() === nombre.toLowerCase()), 'Ese cliente ya existe.');
+      const ficha = {nombre, documento: documentoDe(e.documento), telefono: limpio(e.telefono, 20), correo: limpio(e.correo, 60)};
+      exigir(!ficha.documento || /^X+$/.test(ficha.documento) || !estado.clientes.some(c => c !== viejo && c.documento === ficha.documento), 'Ese RTN o identidad ya lo tiene otro cliente.');
+      if (viejo) Object.assign(viejo, ficha); else estado.clientes.push({...ficha, saldo: 0});
+      if (ficha.documento) estado.hechos.cliente = true;
+    },
+    emisor(estado, e) {
+      const nombre = limpio(e.nombre, 50);
+      exigir(nombre.length >= 2, 'Escribe el nombre de tu negocio.');
+      estado.emisor = {nombre, logo: limpio(e.logo, 8) || estado.emisor.logo, direccion: limpio(e.direccion, 80) || 'Dirección inventada, Honduras', telefono: limpio(e.telefono, 20) || 'XXXX-XXXX', correo: limpio(e.correo, 60) || 'correo@ejemplo', pie: limpio(e.pie, 80) || '¡Gracias por su compra!'};
+      estado.hechos.emisor = true;
+    },
+    /* Se puede pedir el siguiente rango cuando falten dos meses o menos, o cuando se acabe (art. 59). */
+    rango(estado) {
+      const r = rangoDe(estado);
+      const ultimo = estado.rangos.at(-1);
+      exigir(!r || r === ultimo, 'Ya tienes pedido el siguiente rango.');
+      exigir(!r || diasEntre(hoy, r.limite) <= 60, 'Todavía falta para el vencimiento: se pide en los últimos dos meses o cuando se acaba.');
+      estado.rangos.push({desde: ultimo.hasta + 1, hasta: ultimo.hasta + 100, limite: diaDe(hoy + 'T12:00', 365)});
+      estado.hechos.rango = true;
+    },
+    vencerRango(estado) {
+      exigir(rangoDe(estado), 'Ya no tienes un rango vigente.');
+      rangoDe(estado).limite = diaDe(hoy + 'T12:00', -1);
+    },
+    /* Mercadería que entra sin pagarse de una caja: solo en la práctica de autoimpresor. */
+    entrada(estado, e) {
+      const p = estado.productos[e.i];
+      exigir(p && !p.receta && !p.servicio && !p.tallas && !p.lotes && entero(e.n, 999), 'Escribe cuántos entraron, de 1 a 999.');
+      p.hay += e.n;
     },
     producto(estado, e) {
       const nombre = limpio(e.nombre, 60);
@@ -287,13 +372,13 @@ function crearNegocio(id) {
       const otros = estado.productos.filter(p => p !== viejo && !p.quitado);
       exigir(!otros.some(p => p.nombre.toLowerCase() === nombre.toLowerCase()), 'Ya tienes un producto con ese nombre.');
       exigir(!codigo || !otros.some(p => p.codigo === codigo), 'Ese código ya lo tiene otro producto.');
-      const ficha = {nombre, precio: e.precio, costo: e.costo, emoji: limpio(e.emoji, 8) || '📦', categoria: limpio(e.categoria, 24) || 'Otros', isv: e.isv ? 15 : 0, codigo};
+      const ficha = {nombre, precio: e.precio, costo: e.costo, emoji: limpio(e.emoji, 8) || '📦', categoria: limpio(e.categoria, 24) || 'Otros', isv: [15, 18].includes(Number(e.isv)) ? Number(e.isv) : e.isv === true ? 15 : 0, codigo};
       if (viejo) { Object.assign(viejo, ficha); return; }
       exigir(estado.productos.length < 100, 'La demo admite hasta 100 productos.');
-      exigir(Number.isSafeInteger(e.existencia) && e.existencia >= 0 && e.existencia <= 99900, 'Escribe cuántos tienes.');
+      exigir(e.servicio || Number.isSafeInteger(e.existencia) && e.existencia >= 0 && e.existencia <= 99900, 'Escribe cuántos tienes.');
       const tallas = [...new Set((e.tallas || []).map(t => limpio(t, 20)).filter(Boolean))].slice(0, 20);
       exigir(!e.vence || e.vence >= hoy, 'Esa fecha de vencimiento ya pasó.');
-      const nuevo = {...ficha, quitado: false, unidad: !tallas.length && UNIDADES[e.unidad] ? e.unidad : '', caja: null, receta: null, hay: e.existencia,
+      const nuevo = {...ficha, quitado: false, unidad: !tallas.length && UNIDADES[e.unidad] ? e.unidad : '', caja: null, receta: null, servicio: Boolean(e.servicio), hay: e.servicio ? 0 : e.existencia,
         tallas: tallas.length ? tallas.map(t => ({nombre: t, n: e.existencia})) : null, lotes: rubro.conLotes ? [{lote: limpio(e.lote, 20) || 'INICIAL', vence: e.vence || '', n: e.existencia}] : null};
       contar(nuevo);
       estado.productos.push(nuevo);
@@ -305,7 +390,8 @@ function crearNegocio(id) {
     },
     cotizacion(estado, e) {
       estado.cotizaciones.push({...cuentaDe(estado, e), numero: estado.cotizaciones.length + 1, hora: e.hora, clienteI: estado.clientes[e.cliente] ? e.cliente : null,
-        cliente: estado.clientes[e.cliente]?.nombre || 'Consumidor final', factura: null});
+        cliente: estado.clientes[e.cliente]?.nombre || 'Consumidor final', documento: estado.clientes[e.cliente]?.documento || '', factura: null});
+      estado.hechos.cotizacion = true;
     },
     espera(estado, e) {
       cuentaDe(estado, {lineas: e.lineas});
@@ -421,7 +507,7 @@ function crearNegocio(id) {
       if (c.pagado) anotar(turno, e, 'Anticipo devuelto', c.cliente + ' · ' + c.nombre, c.pagado);
     },
     devolucion(estado, e, turno) {
-      const venta = estado.ventas[e.numero - 1];
+      const venta = ventaDe(estado, e.numero);
       const d = calcularDevolucion(estado, venta, e.lineas);
       exigir(d.efectivo <= turno.efectivo, 'En la caja solo hay ' + lempiras(turno.efectivo) + ' para devolver.');
       for (const l of d.fotos) {
@@ -436,10 +522,38 @@ function crearNegocio(id) {
       turno.devueltoCaja += d.efectivo;
       turno.devueltoOtros += d.otros;
       turno.efectivo -= d.efectivo;
-      const nota = {numero: estado.notas.length + 1, hora: e.hora, factura: venta.numero, cliente: venta.cliente, lineas: d.fotos, descuento: d.bruto - d.monto, total: d.monto,
+      const nota = {numero: estado.notas.length + 1, hora: e.hora, factura: venta.numero, horaFactura: venta.hora, emisor: venta.emisor, limite: venta.limite, motivo: limpio(e.motivo, 60) || (e.danado ? 'Devolución: producto dañado' : 'Devolución de producto'), cliente: venta.cliente, documento: venta.documento, lineas: d.fotos, descuento: d.bruto - d.monto, total: d.monto,
         efectivo: d.efectivo, otros: d.otros, deuda: d.deuda, danado: Boolean(e.danado)};
       estado.notas.push(nota);
       anotar(turno, e, 'Devolución', numeroFactura(venta.numero) + ' · ' + d.fotos.map(renglon).join(', '), d.monto, {nota});
+    },
+    /* Anular no borra: la factura conserva su número, queda marcada y se deshace todo lo que movió. */
+    anular(estado, e, turno) {
+      const venta = ventaDe(estado, e.numero);
+      exigir(venta, 'No se encontró esa factura.');
+      exigir(!venta.anulada, 'Esa factura ya está anulada.');
+      exigir(!venta.devuelto, 'Ya tiene una nota de crédito: no se puede anular.');
+      const motivo = limpio(e.motivo, 60);
+      exigir(motivo, 'Escribe por qué la anulas.');
+      const d = calcularDevolucion(estado, venta, venta.lineas.map((l, k) => [k, l.n]));
+      exigir(d.efectivo <= turno.efectivo, 'En la caja solo hay ' + lempiras(turno.efectivo) + ' para devolver.');
+      venta.lineas.forEach((l, k) => {
+        venta.devueltas[k] = l.n;
+        if (e.entregado) return;
+        const {receta} = estado.productos[l.i];
+        if (receta) receta.forEach(([x, q]) => { estado.insumos[x].n += q * l.n; }); else meter(estado, l, l.n);
+        turno.costo -= importe(l.costo, l.n, l.unidad);
+      });
+      Object.assign(venta, {anulada: {motivo, hora: e.hora}, devuelto: d.monto, devueltoCaja: d.efectivo, devueltoOtros: d.otros});
+      if (d.deuda) estado.clientes[venta.clienteI].saldo -= d.deuda;
+      turno.devoluciones += d.monto;
+      turno.devueltoCaja += d.efectivo;
+      turno.devueltoOtros += d.otros;
+      turno.efectivo -= d.efectivo;
+      const cotizacion = estado.cotizaciones.find(c => c.factura === venta.numero);
+      if (cotizacion) cotizacion.factura = null;
+      anotar(turno, e, 'Anulación', numeroFactura(venta.numero) + ' · ' + motivo, d.monto, {venta});
+      estado.hechos.anulada = true;
     },
     compra(estado, e, turno) {
       const proveedor = estado.proveedores[e.proveedor];
@@ -448,6 +562,7 @@ function crearNegocio(id) {
       const p = estado.productos[l.i];
       l.n = e.lineas[0][1];
       exigir(!p.receta, 'Ese producto se prepara: compra sus insumos.');
+      exigir(!p.servicio, 'Un servicio no se compra para el inventario.');
       exigir(entero(l.n, 999999), 'Cantidad no válida.');
       const total = costoDe([l]);
       exigir(total <= turno.efectivo, 'No hay suficiente efectivo en caja: faltan ' + lempiras(total - turno.efectivo) + '.');
@@ -499,20 +614,28 @@ function crearNegocio(id) {
       exigir(!e.cotizacion || (cotizacion && !cotizacion.factura), 'Esa cotización ya se vendió.');
       const abierta = e.cuenta ? buscarAbierta(estado, e.cuenta) : null;
       exigir(!abierta || abierta.lineas.length, 'Esa cuenta no tiene productos.');
+      const rango = rangoDe(estado);
+      exigir(rango, 'Tu CAI venció o se acabó el rango. Pide el siguiente en Facturación.');
       const cuenta = abierta ? {lineas: abierta.lineas, descuento: 0, total: brutoDe(abierta.lineas)} : cotizacion || cuentaDe(estado, e);
-      const lineas = cuenta.lineas.map(l => ({...l, lotes: l.lotes?.map(x => [...x])}));
+      /* Al cliente exonerado no se le cobra el ISV, pero la factura tiene que llevar su orden de compra exenta. */
+      const exonerado = e.exonerado ? {orden: limpio(e.exonerado.orden, 30), constancia: limpio(e.exonerado.constancia, 30), sag: limpio(e.exonerado.sag, 30)} : null;
+      exigir(!exonerado || !abierta && !cuenta.descuento, 'La venta exonerada se hace desde Vender y sin descuento.');
+      exigir(!exonerado || exonerado.orden || exonerado.sag, 'Escribe la orden de compra exenta o el registro de la SAG.');
+      const lineas = cuenta.lineas.map(l => ({...(exonerado ? sinImpuesto(l) : l), lotes: l.lotes?.map(x => [...x])}));
       if (!abierta) lineas.forEach(l => sacar(estado, l));
-      const {total} = cuenta;
+      const total = exonerado ? brutoDe(lineas) : cuenta.total;
       const anticipo = abierta ? abierta.pagado : 0;
       const propina = e.propina || 0;
       exigir(propina === 0 || (rubro.propina && dinero(propina) && e.pago !== 'fiado'), 'Propina no válida.');
       const resta = total - anticipo;
       const aPagar = resta + propina;
-      const venta = {hora: e.hora, numero: estado.factura + 1, total, pago: e.pago, lineas, descuento: cuenta.descuento, cliente: 'Consumidor final', clienteI: null, efectivo: abierta?.pagadoCaja || 0, otros: abierta?.pagadoOtros || 0,
+      const venta = {hora: e.hora, numero: Math.max(estado.factura + 1, rango.desde), limite: rango.limite, rango: [rango.desde, rango.hasta], emisor: {...estado.emisor}, exonerado, documento: '', nota: limpio(e.nota, 120), anulada: null, total, pago: e.pago, lineas, descuento: cuenta.descuento, cliente: 'Consumidor final', clienteI: null, efectivo: abierta?.pagadoCaja || 0, otros: abierta?.pagadoOtros || 0,
         anticipo, propina, aPagar, recibido: aPagar, devueltas: lineas.map(() => 0), devuelto: 0, devueltoCaja: 0, devueltoOtros: 0, referencia: limpio(e.referencia, 30), origen: abierta ? abierta.nombre : ''};
       const clienteI = estado.clientes[e.cliente] ? e.cliente : abierta?.clienteI ?? null;
       const cliente = estado.clientes[clienteI];
-      if (cliente) { venta.cliente = cliente.nombre; venta.clienteI = clienteI; }
+      if (cliente) { venta.cliente = cliente.nombre; venta.documento = cliente.documento; venta.clienteI = clienteI; }
+      exigir(total <= TOPE_SIN_DATOS || venta.documento, 'Pasa de L 10,000: la factura tiene que llevar el nombre y el RTN o la identidad del cliente.');
+      exigir(!exonerado || venta.documento, 'El cliente exonerado necesita su RTN.');
       let caja = 0;
       if (e.pago === 'fiado') {
         exigir(cliente, 'Para fiar, elige a quién.');
@@ -543,7 +666,7 @@ function crearNegocio(id) {
         venta.otros += resta - (caja - propinaCaja);
       }
       turno.anticiposUsados += anticipo;
-      estado.factura++;
+      estado.factura = venta.numero;
       estado.ventas.push(venta);
       if (cotizacion) cotizacion.factura = venta.numero;
       if (abierta) estado.abiertas = estado.abiertas.filter(x => x !== abierta);
@@ -597,7 +720,23 @@ function crearNegocio(id) {
     get turno() { return estado.turnos.at(-1); },
     hay: (i, v) => hay(estado, i, v),
     linea: (i, n, v) => foto(estado, [i, n, v]),
-    devolucion: (numero, lineas) => calcularDevolucion(estado, estado.ventas[numero - 1], lineas),
+    devolucion: (numero, lineas) => calcularDevolucion(estado, ventaDe(estado, numero), lineas),
+    venta: numero => ventaDe(estado, numero),
+    /* Cómo va la autorización: número que sigue, cuántas quedan y cuántos días faltan. */
+    get autorizacion() {
+      const r = rangoDe(estado);
+      const vigente = r || estado.rangos.at(-1);
+      const sigue = Math.max(estado.factura + 1, vigente.desde);
+      return {vigente: Boolean(r), desde: vigente.desde, hasta: vigente.hasta, limite: vigente.limite, sigue, usadas: sigue - vigente.desde, quedan: vigente.hasta - sigue + 1, dias: diasEntre(hoy, vigente.limite),
+        siguiente: r && r !== estado.rangos.at(-1) ? estado.rangos.at(-1) : null, sinUsar: estado.rangos.filter(x => x.limite < hoy).reduce((s, x) => s + Math.max(0, x.hasta - Math.max(x.desde - 1, estado.ventas.filter(v => v.numero <= x.hasta).at(-1)?.numero || 0)), 0)};
+    },
+    /* Libro de ventas: una fila por documento. Las anuladas salen en cero y las notas de crédito restan. */
+    get libro() {
+      const cero = {exento: 0, exonerado: 0, gravado: 0, isv: 0, gravado18: 0, isv18: 0, total: 0};
+      const filas = [...estado.ventas.map(v => ({hora: v.hora, tipo: 'Factura', numero: numeroFactura(v.numero), cliente: v.cliente, documento: v.documento, estado: v.anulada ? 'Anulada' : 'Vigente', ...(v.anulada ? cero : desglose(v.lineas, v.descuento))})),
+        ...estado.notas.map(n => { const d = desglose(n.lineas, n.descuento); return {hora: n.hora, tipo: 'Nota de crédito', numero: numeroNota(n.numero), cliente: n.cliente, documento: n.documento, estado: 'Vigente', ...Object.fromEntries(Object.keys(cero).map(k => [k, -d[k]]))}; })].sort((a, b) => a.hora - b.hora);
+      return {filas, totales: Object.fromEntries(Object.keys(cero).map(k => [k, filas.reduce((s, f) => s + f[k], 0)]))};
+    },
     registrar(evento) { guardar([...diario, {...evento, hora: Date.now()}]); },
     reiniciar() { hoy = diaDe(Date.now()); guardar([]); }
   };
