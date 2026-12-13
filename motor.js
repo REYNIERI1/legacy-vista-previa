@@ -615,7 +615,7 @@ function crearNegocio(id) {
       const abierta = e.cuenta ? buscarAbierta(estado, e.cuenta) : null;
       exigir(!abierta || abierta.lineas.length, 'Esa cuenta no tiene productos.');
       const rango = rangoDe(estado);
-      exigir(rango, 'Tu CAI venció o se acabó el rango. Pide el siguiente en Facturación.');
+      exigir(rango, 'Tu CAI venció o se acabó el rango. Pide el siguiente en Mi CAI.');
       const cuenta = abierta ? {lineas: abierta.lineas, descuento: 0, total: brutoDe(abierta.lineas)} : cotizacion || cuentaDe(estado, e);
       /* Al cliente exonerado no se le cobra el ISV, pero la factura tiene que llevar su orden de compra exenta. */
       const exonerado = e.exonerado ? {orden: limpio(e.exonerado.orden, 30), constancia: limpio(e.exonerado.constancia, 30), sag: limpio(e.exonerado.sag, 30)} : null;

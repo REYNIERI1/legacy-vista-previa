@@ -1,5 +1,6 @@
 'use strict';
 /* Transporte: cotizar, cobrar, ver la factura de muestra y saber cuánto se ganó.
+   Cada cobro con factura guarda cómo salió ese día (`doc`): si después cambia el viaje o el negocio, la factura no cambia.
    Sirve como demo pública (sesión de 1 hora) y como módulo local. No emite documentos fiscales. */
 
 const DEMO = document.body.dataset.demo === 'si';
@@ -48,6 +49,26 @@ function codigoCliente(nombre) {
   return letras + '-CL' + String(mayor + 1).padStart(3, '0');
 }
 const facturaNum = (e, n) => e.prefijo + String(n).padStart(8, '0');
+const notaNum = (e, n) => e.prefijo.replace(/01-$/, '06-') + String(n).padStart(8, '0');
+/* Si pasa de esta cantidad, la factura lleva siempre el nombre y el documento del cliente. */
+const TOPE_SIN_DATOS = 1000000;
+/* RTN 14, identidad 13. Las equis valen como ejemplo; otro documento, como un pasaporte, se guarda tal cual. */
+function leerDocumento(texto) {
+  const t = String(texto || '').trim(), limpio = t.replace(/[\s-]/g, '').toUpperCase();
+  exigir(!/^[0-9X]+$/.test(limpio) || [13, 14].includes(limpio.length), 'El RTN lleva 14 números y la identidad 13.');
+  return t;
+}
+const rotulo = d => (d || '').replace(/[\s-]/g, '').length === 13 ? 'Identidad' : 'RTN';
+/* Rango vigente. Cuando el actual se acaba o vence, entra solo el siguiente que ya se pidió. */
+function rango(e) {
+  const acabado = () => e.siguiente > e.hasta, vencio = () => Boolean(e.limite) && e.limite < hoy();
+  if (e.cai && e.proximo && (acabado() || vencio())) {
+    e.sinUsar = (e.sinUsar || 0) + Math.max(0, e.hasta - e.siguiente + 1);
+    Object.assign(e, e.proximo, {siguiente: e.proximo.desde, proximo: null});
+  }
+  return {vigente: Boolean(e.cai && e.siguiente) && !acabado() && !vencio(), vencido: vencio(), quedan: Math.max(0, e.hasta - e.siguiente + 1), dias: e.limite ? dias(e.limite) : null};
+}
+const masDias = (f, n) => new Date(Date.parse(f) + n * 86400000).toISOString().slice(0, 10);
 
 function enLetras(centavos, moneda) {
   const u = ['', 'un', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinte', 'veintiún', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve'];
@@ -72,11 +93,14 @@ function enLetras(centavos, moneda) {
 }
 
 /* ---------- Cuentas de un viaje ---------- */
+/* Lo devuelto con nota de crédito baja la ganancia, pero no vuelve a poner la deuda. */
+const devueltoDe = c => (c.notas || []).reduce((s, n) => s + n.monto, 0);
+const devuelto = v => v.cobros.reduce((s, c) => s + devueltoDe(c), 0);
 const cobrado = v => v.cobros.reduce((s, c) => s + (c.anulado ? 0 : c.monto), 0);
 const saldo = v => v.estado === 'anulado' ? 0 : v.precio - cobrado(v);
 const gastos = v => v.gastos.reduce((s, g) => s + g.monto, 0);
 /* Ganancia en lempiras; null si el viaje es en dólares y falta la tasa. */
-const ganancia = v => v.moneda === 'USD' ? (v.tasa ? Math.round(v.precio * v.tasa) - gastos(v) : null) : v.precio - gastos(v);
+const ganancia = v => v.moneda === 'USD' ? (v.tasa ? Math.round((v.precio - devuelto(v)) * v.tasa) - gastos(v) : null) : v.precio - devuelto(v) - gastos(v);
 const porMoneda = (lista, f) => {
   const t = {};
   for (const v of lista) { const n = f(v); if (n) t[v.moneda] = (t[v.moneda] || 0) + n; }
@@ -143,7 +167,7 @@ function campana() {
     }
   } catch { /* sin audio en este equipo */ }
 }
-const PASOS = [['cotiza', 'Arma un viaje'], ['cobra', 'Cobra el anticipo'], ['factura', 'Mira la factura'], ['gasto', 'Anota un gasto'], ['saldo', 'Cobra el saldo']];
+const PASOS = [['cotiza', 'Arma un viaje'], ['cobra', 'Cobra el anticipo'], ['factura', 'Mira la factura'], ['anula', 'Anula una y corrígela'], ['gasto', 'Anota un gasto'], ['saldo', 'Cobra el saldo']];
 const marcar = paso => { (db.hechos ||= {})[paso] = true; };
 function guia() {
   if (!DEMO) return null;
@@ -151,8 +175,8 @@ function guia() {
   const ultimo = db.viajes.filter(v => v.estado !== 'anulado' && !v.mes).at(-1);
   const n = PASOS.filter(([k]) => hechos[k]).length;
   return el('section', {class: 'guia', 'aria-label': 'Recorrido sugerido'},
-    el('p', {}, el('strong', {}, 'Un viaje en 5 pasos'), ' · ' + n + ' de 5'),
-    el('ol', {}, PASOS.map(([k, t]) => el('li', {class: hechos[k] ? 'hecho' : ''}, el('a', {href: k === 'cotiza' || !ultimo ? '#nuevo' : '#viaje/' + ultimo.id}, t)))));
+    el('p', {}, el('strong', {}, 'Un viaje en ' + PASOS.length + ' pasos'), ' · ' + n + ' de ' + PASOS.length),
+    el('ol', {}, PASOS.map(([k, t]) => el('li', {class: hechos[k] ? 'hecho' : ''}, el('a', {href: k === 'anula' ? '#facturas' : k === 'cotiza' || !ultimo ? '#nuevo' : '#viaje/' + ultimo.id}, t)))));
 }
 const valido = d => d && Array.isArray(d.emisores) && d.emisores.length && Array.isArray(d.clientes) && Array.isArray(d.viajes);
 
@@ -165,13 +189,13 @@ function lista(etiqueta, nombre, valor, opciones) {
   s.value = valor;
   return el('label', {}, etiqueta, s);
 }
-function dialogo(titulo, campos, alGuardar, texto = 'Guardar') {
+function dialogo(titulo, campos, alGuardar, texto = 'Guardar', despues = null) {
   const d = el('dialog', {'aria-label': titulo});
   const form = el('form', {onsubmit: e => {
     e.preventDefault();
     try { alGuardar(Object.fromEntries(new FormData(form))); }
     catch (err) { decir(err.message, true); return; }
-    if (guardar()) { d.close(); pintar(); }
+    if (guardar()) { d.close(); pintar(); despues?.(); }
   }}, el('h2', {}, titulo), el('div', {class: 'rejilla'}, campos),
   el('div', {class: 'acciones'}, el('button', {type: 'submit', class: 'principal'}, texto), boton('Cancelar', () => d.close())));
   d.append(form);
@@ -184,10 +208,11 @@ const exigir = (ok, mensaje) => { if (!ok) throw new Error(mensaje); };
 function editarCliente(c, alCrear) {
   dialogo(c ? 'Editar cliente' : 'Nuevo cliente', [
     campo('Nombre o empresa', 'nombre', c?.nombre, {required: true, ancho: true}),
-    campo('RTN', 'rtn', c?.rtn), campo('Teléfono (con 504)', 'telefono', c?.telefono, {inputmode: 'tel'}),
+    campo('RTN o identidad', 'rtn', c?.rtn, {maxlength: 24, placeholder: 'RTN 14 números · identidad 13'}), campo('Teléfono (con 504)', 'telefono', c?.telefono, {inputmode: 'tel'}),
     campo('Dirección según su RTN', 'direccion', c?.direccion, {ancho: true}), campo('Persona de contacto', 'contacto', c?.contacto)
   ], f => {
-    if (c) return Object.assign(c, f);
+    f.rtn = leerDocumento(f.rtn);
+    if (c) { Object.assign(c, f); alCrear?.(c); return; }
     const nuevo = {id: nuevoId(), codigo: codigoCliente(f.nombre), ...f};
     db.clientes.push(nuevo);
     alCrear?.(nuevo);
@@ -243,21 +268,26 @@ function editarViaje(v) {
   });
 }
 
-function registrarCobro(v) {
-  const e = emisorDe(v.emisor), debe = saldo(v);
+function registrarCobro(v, previo) {
+  const e = emisorDe(v.emisor), debe = saldo(v), cliente = clienteDe(v.cliente);
+  const {vigente} = rango(e);
   const anticipo = v.cobros.some(c => !c.anulado) ? 0 : Math.round(v.precio * v.anticipo / 100);
   const d = el('dialog', {class: 'ventana', 'aria-label': 'Cobrar'});
-  const monto = campo('Monto a cobrar (' + v.moneda + ')', 'monto', ((anticipo && anticipo < debe ? anticipo : debe) / 100).toFixed(2), {type: 'number', min: 0.01, max: debe / 100, step: 0.01, required: true, inputmode: 'decimal'});
+  const monto = campo('Monto a cobrar (' + v.moneda + ')', 'monto', ((previo ? Math.min(previo.monto, debe) : anticipo && anticipo < debe ? anticipo : debe) / 100).toFixed(2), {type: 'number', min: 0.01, max: debe / 100, step: 0.01, required: true, inputmode: 'decimal'});
   const entrada = monto.querySelector('input');
   const estado = el('p', {class: 'estado', 'aria-live': 'polite'});
   const guardarBoton = el('button', {type: 'submit', class: 'principal'});
-  let forma = 'Transferencia';
+  let forma = previo?.forma || 'Transferencia';
+  const lempirasDe = m => v.moneda === 'USD' ? Math.round(m * (v.tasa || 0)) : m;
+  const faltaRtn = m => Boolean(form.elements.factura.value) && lempirasDe(m) > TOPE_SIN_DATOS && !cliente.rtn;
   const revisar = () => {
     const m = aCentavos(entrada.value), mal = !(m > 0 && m <= debe);
     estado.textContent = mal ? 'Escribe un monto entre L 0.01 y el saldo'.replace('L ', v.moneda === 'USD' ? 'USD ' : 'L ') : m === debe ? 'Queda pagado por completo' : 'Queda debiendo ' + dinero(debe - m, v.moneda);
-    estado.classList.toggle('falta', mal || m < debe);
-    guardarBoton.disabled = mal;
-    guardarBoton.textContent = mal ? 'Cobrar' : 'Cobrar ' + dinero(m, v.moneda);
+    const sinRtn = !mal && faltaRtn(m);
+    if (sinRtn) estado.textContent = 'Pasa de L 10,000: agrega el RTN o la identidad del cliente';
+    estado.classList.toggle('falta', mal || sinRtn || m < debe);
+    guardarBoton.disabled = mal || sinRtn;
+    guardarBoton.textContent = mal ? 'Cobrar' : (form.elements.factura.value ? 'Cobrar y facturar ' : 'Cobrar ') + dinero(m, v.moneda);
   };
   const rapido = (texto, m) => boton(texto, () => { entrada.value = (m / 100).toFixed(2); revisar(); });
   const metodos = el('div', {class: 'metodos', role: 'group', 'aria-label': 'Forma de pago'}, [['Efectivo', '💵'], ['Transferencia', '🏦'], ['Tarjeta', '💳'], ['Cheque', '🧾']].map(([t, icono]) => {
@@ -273,12 +303,14 @@ function registrarCobro(v) {
       if (f.factura) {
         exigir(e.cai && e.siguiente, 'Primero completa CAI y numeración en Ajustes.');
         exigir(f.fecha >= hoy(), AVISO_FACTURA);
-        exigir(e.siguiente <= e.hasta, 'El talonario se terminó. Solicita uno nuevo.');
+        exigir(rango(e).vigente, 'Tu CAI venció o se acabó el rango. Pide el siguiente en Mi CAI.');
         exigir(!e.limite || f.fecha <= e.limite, 'La fecha pasa el límite de emisión del CAI (' + fecha(e.limite) + ').');
+        exigir(!faltaRtn(m), 'Pasa de L 10,000: la factura lleva el RTN o la identidad del cliente.');
         numero = e.siguiente++;
       }
     } catch (err) { decir(err.message, true); return; }
     const cobro = {id: nuevoId(), fecha: f.fecha, forma, monto: m, factura: numero};
+    if (numero) cobro.doc = {...comoSale(v, cobro, f.impuesto), nota: f.nota.trim(), corrige: previo?.factura || null};
     v.cobros.push(cobro);
     if (v.mes) v.estado = saldo(v) ? 'confirmado' : 'realizado';
     else if (v.estado === 'cotizado') v.estado = 'confirmado';
@@ -292,10 +324,13 @@ function registrarCobro(v) {
   }}, el('header', {}, el('h2', {}, 'Cobrar'), boton('✕', () => d.close(), {class: 'cerrar', 'aria-label': 'Cerrar'})),
   el('div', {class: 'cuerpo'},
     el('p', {class: 'apagar'}, el('span', {}, 'Saldo del viaje', el('small', {}, clienteDe(v.cliente).nombre + ' · ' + trayecto(v))), el('strong', {}, dinero(debe, v.moneda))),
+    el('p', {class: 'suyo'}, el('span', {}, cliente.rtn ? rotulo(cliente.rtn) + ' ' + cliente.rtn : 'El cliente no tiene RTN'), boton(cliente.rtn ? 'Cambiar' : 'Agregar RTN', () => editarCliente(cliente, c => { cliente.rtn = c.rtn; d.querySelector('.suyo span').textContent = c.rtn ? rotulo(c.rtn) + ' ' + c.rtn : 'El cliente no tiene RTN'; revisar(); }), {class: 'enlace'})),
     metodos, monto,
     el('div', {class: 'rapidos'}, anticipo && anticipo < debe ? rapido('Anticipo ' + v.anticipo + ' %', anticipo) : null, rapido('Todo el saldo', debe)),
     el('div', {class: 'rejilla'}, campo('Fecha', 'fecha', hoy(), {type: 'date', required: true}),
-      lista('Factura', 'factura', e.cai ? '1' : '', [...(e.cai ? [['1', 'Sí, ' + facturaNum(e, e.siguiente)]] : []), ['', 'Sin factura']])),
+      lista('Factura', 'factura', vigente ? '1' : '', [...(vigente ? [['1', 'Sí, ' + facturaNum(e, e.siguiente)]] : []), ['', 'Sin factura']])),
+    vigente ? el('details', {class: 'mas-datos'}, el('summary', {}, 'Más datos para la factura'), el('div', {class: 'rejilla'}, lista('Impuesto', 'impuesto', previo?.doc?.impuesto || v.impuesto || 'exento', Object.entries(IMPUESTOS)), campo('Nota', 'nota', previo?.doc?.nota || '', {maxlength: 120, placeholder: 'Opcional'})))
+      : e.cai ? el('p', {class: 'aviso'}, 'Tu CAI venció o se acabó el rango: solo puedes anotar el pago, sin factura. Pide otro en «Mi CAI».') : null,
     estado),
   el('footer', {}, boton('Cancelar', () => d.close()), guardarBoton));
   entrada.addEventListener('input', revisar);
@@ -306,7 +341,7 @@ function registrarCobro(v) {
     dia.setCustomValidity(conFactura.value && dia.value && dia.value < hoy() ? AVISO_FACTURA : '');
   };
   dia.addEventListener('input', revisarFecha);
-  conFactura.addEventListener('change', revisarFecha);
+  conFactura.addEventListener('change', () => { revisarFecha(); revisar(); });
   revisarFecha();
   revisar();
   d.append(form);
@@ -397,48 +432,110 @@ function cotizacion(v) {
     el('p', {class: 'despedida'}, (v.meses ? 'Esta propuesta' : 'Esta cotización') + ' no es una factura.'));
 }
 
-/* Factura de muestra: sirve para revisar el cálculo y copiarlo al talonario. */
+/* Lo que lleva la factura, tal como queda el día que se emite. */
+function comoSale(v, cobro, impuesto) {
+  const e = emisorDe(v.emisor), c = clienteDe(v.cliente), total = cobro.monto;
+  const lugar = v.cobros.indexOf(cobro), antes = (lugar < 0 ? v.cobros : v.cobros.slice(0, lugar)).some(x => !x.anulado), completo = total === v.precio;
+  const que = v.mes ? (v.servicio || descripcion) : descripcion;
+  const pago = completo ? '' : v.mes ? 'Pago parcial · ' : antes ? 'Saldo · ' : 'Anticipo · ';
+  const filas = completo && porLineas(v) && v.lineas.reduce((t, l) => t + l.precio * l.n, 0) === total ? v.lineas.map(l => ({n: l.n, que: l.tipo === 'extra' ? l.nombre : 'Transporte: ' + nombreLinea(l), detalle: fechasLinea(l), precio: l.precio}))
+    : [{n: 1, que: pago + que, detalle: rutas(v).join(' · '), precio: total}];
+  return {impuesto: impuesto || v.impuesto || 'exento', filas, referencia: (v.mes ? 'Contrato ' : 'Viaje ') + v.numero, cai: e.cai, desde: e.desde, hasta: e.hasta, limite: e.limite,
+    emisor: {nombre: e.nombre, logo: e.logo, rtn: e.rtn, direccion: e.direccion, telefono: e.telefono, correo: e.correo}, cliente: {nombre: c.nombre, rtn: c.rtn}};
+}
+const docDe = (v, cobro) => cobro.doc || comoSale(v, cobro);
+function desglose(total, impuesto) {
+  const base = impuesto === 'gravado' ? Math.round(total / 1.15) : 0;
+  return {exento: impuesto === 'exento' ? total : 0, gravado: base, isv: base ? total - base : 0, sin: impuesto === 'sin' ? total : 0, total};
+}
+/* El mismo papel que los demás rubros: encabezado, datos, renglones, impuesto, total en letras y autorización. */
+function papel({sello, anulada, datos, doc, filas, total, moneda, sumas, legal, pie}) {
+  const par = ([k, x, clase]) => el('div', {class: clase || ''}, el('dt', {}, k), el('dd', {}, x));
+  const d = desglose(total, doc.impuesto), e = doc.emisor, solo = c => dinero(c, 'HNL').slice(2);
+  return el('article', {class: 'recibo'},
+    anulada ? el('p', {class: 'anulada'}, 'ANULADA') : null,
+    el('header', {class: 'emisor'}, el('i', {'aria-hidden': 'true'}, e.logo || '🚐'), el('h3', {}, e.nombre), el('p', {}, 'RTN ' + (e.rtn || 'XXXXXXXXXXXXXX')), el('p', {}, e.direccion || ''), el('p', {}, [e.telefono && 'Tel. ' + e.telefono, e.correo].filter(Boolean).join(' · '))),
+    el('p', {class: 'sello-recibo'}, sello),
+    el('dl', {class: 'generales'}, datos.filter(Boolean).map(par)),
+    el('table', {}, el('thead', {}, el('tr', {}, ['Cant.', 'Descripción', 'Precio', 'Importe'].map(t => el('th', {scope: 'col'}, t)))),
+      el('tbody', {}, filas.map(f => el('tr', {}, el('td', {}, String(f.n)), el('td', {}, f.que + (doc.impuesto === 'exento' ? ' (E)' : ''), f.detalle ? el('small', {}, f.detalle) : null), el('td', {}, solo(f.precio)), el('td', {}, solo(f.precio * f.n)))))),
+    el('dl', {class: 'sumas'}, [['Subtotal', dinero(total, moneda)], ['Descuentos y rebajas', dinero(0, moneda)],
+      ...(doc.impuesto === 'sin' ? [['Impuesto', 'Sin desglosar']] : [['Importe exonerado', dinero(0, moneda)], ['Importe exento', dinero(d.exento, moneda)], ['Importe gravado 15 %', dinero(d.gravado, moneda)], ['Importe gravado 18 %', dinero(0, moneda)], ['ISV 15 %', dinero(d.isv, moneda)], ['ISV 18 %', dinero(0, moneda)]]),
+      ['TOTAL', dinero(total, moneda), 'gran'], ...sumas].filter(Boolean).map(par)),
+    el('p', {class: 'letras'}, 'Son: ' + enLetras(total, moneda).replace(/ \(.*\)$/, '')),
+    el('dl', {class: 'legal'}, legal.map(par)),
+    doc.impuesto === 'sin' ? null : el('p', {class: 'centrado'}, '(E) exento · Los precios incluyen ISV'), el('p', {class: 'centrado'}, pie));
+}
+const autorizacion = (doc, numero) => [['CAI', doc.cai || 'XXXX'], ['Rango autorizado', numero(doc.desde) + ' al ' + numero(doc.hasta).slice(-8)], ['Fecha límite de emisión', fecha(doc.limite)]];
 function factura(v, cobro) {
-  const e = emisorDe(v.emisor), c = clienteDe(v.cliente);
-  const total = cobro.monto;
-  const base = Math.round(total / 1.15);
-  const fila = (k, x, clase) => el('div', {class: clase || ''}, el('dt', {}, k), el('dd', {}, dinero(x, v.moneda)));
-  const primero = v.cobros.find(x => !x.anulado) === cobro;
-  const concepto = v.mes ? 'Contrato ' + v.numero + (total < v.precio ? ' · Pago parcial' : '') : total < v.precio ? (primero ? 'Anticipo · ' : 'Saldo · ') + v.numero : v.numero;
-  return el('article', {class: 'hoja factura'},
-    el('p', {class: 'banda'}, 'MUESTRA · SIN VALIDEZ FISCAL'),
-    el('div', {class: 'cabeza'},
-      el('div', {}, el('strong', {}, e.nombre), el('small', {}, 'R.T.N. ' + (e.rtn || 'XXXX')), e.direccion ? el('small', {}, e.direccion) : null),
-      el('div', {class: 'num'}, el('strong', {}, 'Factura'), el('small', {}, facturaNum(e, cobro.factura)), el('small', {}, fecha(cobro.fecha)))),
-    el('p', {class: 'cai'}, 'CAI ' + (e.cai || 'XXXX')),
-    el('div', {class: 'para'}, el('small', {}, 'Cliente'), el('b', {}, c.nombre), el('small', {}, 'R.T.N. ' + (c.rtn || 'XXXX'))),
-    el('div', {class: 'linea'}, el('div', {}, el('b', {}, v.servicio || descripcion), el('small', {}, concepto), rutas(v).map(r => el('small', {}, r)), !porLineas(v) && v.lineas?.length > 1 ? el('small', {}, 'Incluye: ' + v.lineas.slice(1).map(l => (l.n > 1 ? l.n + ' × ' : '') + l.nombre).join(', ')) : null), el('b', {class: 'num'}, dinero(total, v.moneda))),
-    el('dl', {},
-      v.impuesto === 'gravado' ? [fila('Importe gravado 15 %', base), fila('ISV 15 %', total - base)] : null,
-      v.impuesto === 'exento' ? fila('Importe exento', total) : null,
-      fila('Total', total, 'gran')),
-    el('p', {}, enLetras(total, v.moneda)),
-    el('p', {class: 'menor'}, 'Rango ' + facturaNum(e, e.desde) + ' a ' + facturaNum(e, e.hasta) + (e.limite ? ' · Fecha límite de emisión ' + fecha(e.limite) : '')));
+  const e = emisorDe(v.emisor), doc = docDe(v, cobro), num = n => facturaNum(e, n), dado = devueltoDe(cobro);
+  return papel({sello: (cobro.anulado ? 'FACTURA ANULADA' : 'FACTURA DE PRÁCTICA') + ' · SIN VALIDEZ FISCAL', anulada: cobro.anulado, doc, filas: doc.filas, total: cobro.monto, moneda: v.moneda,
+    datos: [['Factura N.º', num(cobro.factura)], ['Fecha', fecha(cobro.fecha)], ['Cliente', doc.cliente.nombre], [rotulo(doc.cliente.rtn), doc.cliente.rtn || '—'], ['Referencia', doc.referencia], ['Pago', 'Contado · ' + cobro.forma], doc.nota ? ['Nota', doc.nota] : null, doc.corrige ? ['Reemplaza a', num(doc.corrige)] : null, cobro.motivo ? ['Por qué se anuló', cobro.motivo] : null],
+    sumas: [dado ? ['Devuelto con nota de crédito', dinero(dado, v.moneda)] : null],
+    legal: [...autorizacion(doc, num), ['Orden de compra exenta', '—'], ['Constancia de exonerado', '—'], ['Original', 'Cliente'], ['Copia', 'Emisor']], pie: '¡Gracias por viajar con nosotros!'});
+}
+function hojaNota(v, cobro, nota) {
+  const e = emisorDe(v.emisor), doc = docDe(v, cobro);
+  return papel({sello: 'NOTA DE CRÉDITO DE PRÁCTICA · SIN VALIDEZ FISCAL', doc: {...doc, ...nota.autorizado}, filas: [{n: 1, que: nota.motivo, detalle: doc.referencia, precio: nota.monto}], total: nota.monto, moneda: v.moneda,
+    datos: [['Nota N.º', notaNum(e, nota.numero)], ['Fecha', fecha(nota.fecha)], ['Cliente', doc.cliente.nombre], [rotulo(doc.cliente.rtn), doc.cliente.rtn || '—'], ['Por la factura', facturaNum(e, cobro.factura)], ['Fecha de la factura', fecha(cobro.fecha)], ['Motivo', nota.motivo]],
+    sumas: [], legal: [...autorizacion({...doc, ...nota.autorizado}, n => notaNum(e, n)), ['CAI de la factura', doc.cai || 'XXXX'], ['Original', 'Cliente'], ['Copia', 'Emisor'], ['Recibe (nombre y firma)', '______________']], pie: 'Guarda esta nota con la factura.'});
 }
 
-function verFactura(v, cobro) {
-  marcar('factura');
-  guardar();
-  const d = el('dialog', {'aria-label': 'Factura'});
-  const dibujar = () => {
-    d.replaceChildren(
-      el('div', {class: 'acciones opciones', role: 'group', 'aria-label': 'Impuesto'}, Object.entries(IMPUESTOS).map(([k, t]) =>
-        boton(t, () => { v.impuesto = k; guardar(); dibujar(); }, {'aria-pressed': String((v.impuesto || 'exento') === k)}))),
-      factura(v, cobro),
-      el('div', {class: 'acciones'}, boton('Imprimir o guardar PDF', () => imprimir(() => factura(v, cobro), 'Factura ' + facturaNum(emisorDe(v.emisor), cobro.factura)), {class: 'principal'}), boton('Cerrar', () => d.close())));
-  };
-  dibujar();
+/* Cualquiera de los dos documentos, como ticket (80 mm) o como hoja carta. */
+let formato = '';
+function verDocumento(titulo, nombre, crear, otro) {
+  formato ||= innerWidth > 800 ? 'carta' : 'ticket';
+  const vestir = n => { n.classList.toggle('carta', formato === 'carta'); return n; };
+  const visor = el('div', {class: 'visor'}, vestir(crear()));
+  const modo = el('div', {class: 'segmento papel', role: 'group', 'aria-label': 'Tamaño del papel'}, [['ticket', 'Ticket'], ['carta', 'Carta']].map(([k, t]) => boton(t, ev => {
+    formato = k;
+    modo.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === ev.currentTarget)));
+    d.classList.toggle('hoja-carta', k === 'carta');
+    vestir(visor.firstChild);
+  }, {'aria-pressed': String(k === formato)})));
+  const d = el('dialog', {class: 'ventana de-documento', 'aria-label': titulo}, el('header', {}, el('h2', {}, titulo), boton('✕', () => d.close(), {class: 'cerrar', 'aria-label': 'Cerrar'})), modo, visor,
+    el('footer', {}, boton('Imprimir', () => imprimir(() => vestir(crear()), nombre, formato)), otro ? boton(otro[0], () => { d.close(); otro[1](); }, {class: 'principal'}) : boton('Listo', () => d.close(), {class: 'principal'})));
+  d.classList.toggle('hoja-carta', formato === 'carta');
   d.addEventListener('close', () => { d.remove(); pintar(); });
   document.body.append(d);
   d.showModal();
 }
-function imprimir(hacer, nombre) {
-  const copia = el('div', {id: 'impresion'}, hacer()), titulo = document.title;
+function verFactura(v, cobro) {
+  marcar('factura');
+  guardar();
+  verDocumento('Factura', 'Factura ' + facturaNum(emisorDe(v.emisor), cobro.factura), () => factura(v, cobro), cobro.anulado && saldo(v) > 0 ? ['Hacerla de nuevo', () => registrarCobro(v, cobro)] : null);
+}
+const verNota = (v, cobro, nota) => verDocumento('Nota de crédito', 'Nota ' + notaNum(emisorDe(v.emisor), nota.numero), () => hojaNota(v, cobro, nota));
+
+function anularFactura(v, cobro) {
+  const num = facturaNum(emisorDe(v.emisor), cobro.factura);
+  dialogo('Anular factura', [el('p', {class: 'ancho'}, el('b', {}, num + ' · ' + dinero(cobro.monto, v.moneda))),
+    lista('Por qué', 'motivo', 'Error en los datos del cliente', ['Error en los datos del cliente', 'Error en el viaje o el precio', 'El viaje no se hizo', 'Factura repetida', 'Otro'].map(x => [x, x])), campo('Detalle', 'detalle', '', {maxlength: 40, placeholder: 'Opcional'}),
+    el('p', {class: 'aviso ancho'}, 'El cobro se deshace y el saldo vuelve a ' + dinero(saldo(v) + cobro.monto, v.moneda) + '. La factura no se borra: conserva su número y queda marcada ANULADA.')], f => {
+    exigir(!cobro.anulado, 'Esa factura ya está anulada.');
+    exigir(!cobro.notas?.length, 'Ya tiene una nota de crédito: no se puede anular.');
+    Object.assign(cobro, {doc: docDe(v, cobro), anulado: true, anuladoEl: hoy(), motivo: f.motivo + (f.detalle.trim() ? ': ' + f.detalle.trim() : '')});
+    if (v.mes && v.estado !== 'anulado') v.estado = 'confirmado';
+    marcar('anula');
+  }, 'Anular', () => verFactura(v, cobro));
+}
+function hacerNota(v, cobro) {
+  const e = emisorDe(v.emisor), queda = cobro.monto - devueltoDe(cobro);
+  let nota;
+  dialogo('Devolver dinero', [el('p', {class: 'ancho'}, 'Se hace una nota de crédito por la factura ', el('b', {}, facturaNum(e, cobro.factura)), '. Puedes devolver hasta ' + dinero(queda, v.moneda) + '.'),
+    campo('Cuánto devuelves (' + v.moneda + ')', 'monto', (queda / 100).toFixed(2), {type: 'number', min: 0.01, max: queda / 100, step: 0.01, required: true, inputmode: 'decimal'}),
+    lista('Motivo', 'motivo', 'Viaje cancelado', ['Viaje cancelado', 'Rebaja después de facturar', 'Se cobró de más', 'Servicio incompleto'].map(x => [x, x]))], f => {
+    const monto = aCentavos(f.monto);
+    exigir(monto > 0 && monto <= queda, 'Puedes devolver hasta ' + dinero(queda, v.moneda) + '.');
+    exigir(rango(e).vigente, 'Tu CAI venció o se acabó el rango. Pide el siguiente en Mi CAI.');
+    e.nota = (e.nota || 0) + 1;
+    nota = {numero: e.nota, fecha: hoy(), monto, motivo: f.motivo, autorizado: {cai: e.cai, desde: e.desde, hasta: e.hasta, limite: e.limite}};
+    cobro.doc = docDe(v, cobro);
+    (cobro.notas ||= []).push(nota);
+  }, 'Devolver', () => verNota(v, cobro, nota));
+}
+function imprimir(hacer, nombre, clase = '') {
+  const copia = el('div', {id: 'impresion', class: clase}, hacer()), titulo = document.title;
   document.body.append(copia);
   document.title = nombre;
   window.addEventListener('afterprint', () => { copia.remove(); document.title = titulo; }, {once: true});
@@ -793,7 +890,7 @@ function pantallaResumen() {
   const sinTasa = delMes.some(v => ganancia(v) === null);
   const proximos = activos.filter(v => v.estado !== 'realizado').sort((a, b) => (a.salida || a.mes || '9').localeCompare(b.salida || b.mes || '9'));
   const talonarios = db.emisores.filter(e => e.cai).map(e => {
-    const quedan = Math.max(0, e.hasta - e.siguiente + 1), d = e.limite ? dias(e.limite) : null;
+    const {quedan, dias: d} = rango(e);
     const clase = quedan === 0 || (d !== null && d < 0) ? 'mal' : quedan <= 10 || (d !== null && d <= 30) ? 'ojo' : '';
     return cifra('Facturas disponibles · ' + e.nombre, quedan + ' facturas', clase,
       d === null ? '' : d < 0 ? 'CAI vencido el ' + fecha(e.limite) : 'Vence en ' + d + ' días (' + fecha(e.limite) + '). Pide el nuevo con tiempo.');
@@ -801,7 +898,7 @@ function pantallaResumen() {
   return [el('div', {class: 'titulo'}, el('h1', {}, 'Resumen'), boton('+ Nuevo viaje', () => { location.hash = 'nuevo'; }, {class: 'principal'})),
     el('div', {class: 'cifras'},
       cifra('Por cobrar', porMoneda(debe, saldo), debe.length ? 'ojo' : ''),
-      cifra('Viajes y mensualidades del mes', String(delMes.length), '', porMoneda(delMes, v => v.precio)),
+      cifra('Viajes y mensualidades del mes', String(delMes.length), '', porMoneda(delMes, v => v.precio - devuelto(v))),
       cifra('Ganancia del mes', dinero(delMes.reduce((s, v) => s + (ganancia(v) || 0), 0), 'HNL'), '', sinTasa ? 'Falta la tasa de cambio en algún viaje' : 'Precio menos gastos'),
       talonarios),
     el('h2', {}, 'Lo que sigue'),
@@ -832,21 +929,98 @@ function pantallaViaje(v) {
         el('a', {class: 'boton', target: '_blank', rel: 'noopener noreferrer', href: 'https://wa.me/' + (c.telefono || '').replace(/\D/g, '') + '?text=' + encodeURIComponent(texto)}, 'Enviar por WhatsApp'),
         boton('Editar cliente', () => editarCliente(c)))),
     el('div', {class: 'cifras'},
-      cifra('Precio', dinero(v.precio, v.moneda)), cifra('Cobrado', dinero(cobrado(v), v.moneda)),
+      cifra('Precio', dinero(v.precio, v.moneda)), cifra('Cobrado', dinero(cobrado(v), v.moneda), '', devuelto(v) ? 'Devuelto ' + dinero(devuelto(v), v.moneda) : ''),
       cifra('Saldo', dinero(saldo(v), v.moneda), saldo(v) ? 'ojo' : ''),
       cifra('Ganancia', g === null ? '—' : dinero(g, 'HNL'), g !== null && g < 0 ? 'mal' : '', g === null ? 'Escribe la tasa de cambio' : 'Gastos ' + dinero(gastos(v), 'HNL'))),
     el('div', {class: 'tarjeta'}, el('h2', {}, 'Cobros'),
       v.cobros.length ? v.cobros.map(x => el('div', {class: 'fila'},
-        el('span', {}, el('strong', {}, dinero(x.monto, v.moneda) + (x.anulado ? ' (anulado)' : '')), el('small', {}, fecha(x.fecha) + ' · ' + x.forma + (x.factura ? ' · Factura ' + facturaNum(emisorDe(v.emisor), x.factura) : ' · sin factura'))),
-        el('span', {class: 'acciones'}, x.factura && !x.anulado ? boton('Ver factura', () => verFactura(v, x), {class: 'principal'}) : null,
-          x.anulado ? null : boton('Anular', () => {
-            if (confirm(x.factura ? 'El número de factura queda usado: marca ANULADA la hoja del talonario. ¿Anular el cobro?' : '¿Anular este cobro?')) { x.anulado = true; if (v.mes) v.estado = 'confirmado'; guardar(); pintar(); }
-          }, {class: 'peligro'})))) : el('p', {class: 'vacio'}, 'Sin cobros.'),
+        el('span', {}, el('strong', {}, dinero(x.monto, v.moneda) + (x.anulado ? ' (anulado)' : '')), el('small', {}, fecha(x.fecha) + ' · ' + x.forma + (x.factura ? ' · Factura ' + facturaNum(emisorDe(v.emisor), x.factura) : ' · sin factura') + (devueltoDe(x) ? ' · Devuelto ' + dinero(devueltoDe(x), v.moneda) : ''))),
+        el('span', {class: 'acciones'}, x.factura ? accionesFactura(v, x)
+          : x.anulado ? null : boton('Quitar', () => { if (confirm('¿Quitar este cobro?')) { x.anulado = true; if (v.mes) v.estado = 'confirmado'; guardar(); pintar(); } }, {class: 'peligro'})))) : el('p', {class: 'vacio'}, 'Sin cobros.'),
       saldo(v) > 0 && !anulado ? el('div', {class: 'acciones'}, boton('Cobrar ' + dinero(saldo(v), v.moneda), () => registrarCobro(v), {class: 'principal'})) : null),
     el('div', {class: 'tarjeta'}, el('h2', {}, 'Gastos del viaje'),
       v.gastos.length ? el('dl', {}, v.gastos.map(x => el('div', {}, el('dt', {}, x.tipo + (x.detalle ? ' · ' + x.detalle : '')),
         el('dd', {}, dinero(x.monto, 'HNL') + ' ', boton('✕', () => { if (confirm('¿Quitar este gasto?')) { v.gastos.splice(v.gastos.indexOf(x), 1); guardar(); pintar(); } }, {'aria-label': 'Quitar gasto ' + x.tipo}))))) : el('p', {class: 'vacio'}, 'Anota combustible, peajes y viáticos para saber cuánto quedó.'),
       el('div', {class: 'acciones'}, boton('+ Gasto', () => agregarGasto(v))))];
+}
+
+/* ---------- Facturas, libro de ventas y CAI ---------- */
+function tabla(titulos, filas, vacio) {
+  if (!filas.length) return el('p', {class: 'vacio'}, vacio);
+  return el('div', {class: 'tabla'}, el('table', {}, el('thead', {}, el('tr', {}, titulos.map(t => el('th', {scope: 'col'}, t)))),
+    el('tbody', {}, filas.map(f => el('tr', {}, f.map((c, i) => el('td', {'data-t': titulos[i]}, c)))))));
+}
+/* Todas las facturas, la última primero. */
+const facturadas = () => db.viajes.flatMap(v => v.cobros.filter(c => c.factura).map(c => [v, c])).sort(([a, x], [b, y]) => a.emisor === b.emisor ? y.factura - x.factura : a.emisor.localeCompare(b.emisor));
+function accionesFactura(v, c) {
+  const num = facturaNum(emisorDe(v.emisor), c.factura), uno = (t, f) => boton(t, f, {'aria-label': t + ' ' + num});
+  return [uno('Ver', () => verFactura(v, c)), !c.anulado && devueltoDe(c) < c.monto ? uno('Devolver', () => hacerNota(v, c)) : null, !c.anulado && !c.notas?.length ? uno('Anular', () => anularFactura(v, c)) : null];
+}
+const estadoFactura = (v, c) => c.anulado ? el('span', {class: 'etiqueta anulado'}, 'Anulada') : devueltoDe(c) ? el('span', {class: 'etiqueta ojo'}, 'Devuelto ' + dinero(devueltoDe(c), v.moneda)) : el('span', {class: 'etiqueta realizado'}, 'Completa');
+function pantallaFacturas() {
+  const todas = facturadas();
+  const notas = todas.flatMap(([v, c]) => (c.notas || []).map(n => [v, c, n])).reverse();
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Facturas'), boton('+ Nuevo viaje', () => { location.hash = 'nuevo'; }, {class: 'principal'})),
+    el('p', {class: 'sub'}, el('b', {}, 'Devolver'), ': regresas dinero y haces una nota de crédito. ', el('b', {}, 'Anular'), ': la factura salió con un error. La factura sale al cobrar un viaje o una mensualidad.'),
+    tabla(['Factura', 'Fecha', 'Cliente', 'Por', 'Total', 'Estado', ''], todas.map(([v, c]) => [facturaNum(emisorDe(v.emisor), c.factura), fecha(c.fecha), docDe(v, c).cliente.nombre, boton(v.numero, () => { location.hash = 'viaje/' + v.id; }, {class: 'enlace', 'aria-label': 'Abrir ' + v.numero}), dinero(c.monto, v.moneda), estadoFactura(v, c), el('span', {class: 'acciones juntas'}, accionesFactura(v, c))]), 'Cobra un viaje y la factura aparece aquí.'),
+    notas.length ? [el('h2', {}, 'Notas de crédito'), tabla(['Nota', 'Fecha', 'Factura', 'Motivo', 'Total', ''], notas.map(([v, c, n]) => [notaNum(emisorDe(v.emisor), n.numero), fecha(n.fecha), facturaNum(emisorDe(v.emisor), c.factura), n.motivo, dinero(n.monto, v.moneda), boton('Ver', () => verNota(v, c, n), {'aria-label': 'Ver ' + notaNum(emisorDe(v.emisor), n.numero)})]))] : null];
+}
+/* Una fila por documento: la anulada va en cero y la nota resta. */
+function libro() {
+  return facturadas().reverse().flatMap(([v, c]) => {
+    const e = emisorDe(v.emisor), doc = docDe(v, c), base = {cliente: doc.cliente.nombre, documento: doc.cliente.rtn || '', moneda: v.moneda};
+    return [{...base, fecha: c.fecha, tipo: 'Factura', numero: facturaNum(e, c.factura), estado: c.anulado ? 'Anulada' : 'Vigente', ...desglose(c.anulado ? 0 : c.monto, doc.impuesto)},
+      ...(c.notas || []).map(n => ({...base, fecha: n.fecha, tipo: 'Nota de crédito', numero: notaNum(e, n.numero), estado: 'Vigente', ...desglose(-n.monto, doc.impuesto)}))];
+  }).sort((a, b) => a.fecha.localeCompare(b.fecha));
+}
+function libroCSV() {
+  const texto = t => '"' + String(t).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"', plata = c => (c / 100).toFixed(2);
+  const filas = libro(), claves = ['exento', 'gravado', 'isv', 'sin', 'total'];
+  return [['Fecha', 'Documento', 'Número', 'Cliente', 'RTN o identidad', 'Estado', 'Moneda', 'Exento', 'Gravado 15 %', 'ISV 15 %', 'Sin desglosar', 'Total'].map(texto).join(','),
+    ...filas.map(f => [fecha(f.fecha), f.tipo, f.numero, f.cliente, f.documento, f.estado, f.moneda].map(texto).concat(claves.map(k => plata(f[k]))).join(',')),
+    ...[...new Set(filas.map(f => f.moneda))].map(m => ['PRÁCTICA · SIN VALIDEZ FISCAL', '', '', '', '', 'TOTAL', m].map(texto).concat(claves.map(k => plata(filas.filter(f => f.moneda === m).reduce((t, f) => t + f[k], 0)))).join(','))].join('\r\n');
+}
+function descargarLibro() {
+  const url = URL.createObjectURL(new Blob(['\ufeff' + libroCSV()], {type: 'text/csv;charset=utf-8'}));
+  el('a', {href: url, download: 'libro-de-ventas-transporte.csv'}).click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  decir('Libro descargado. Se abre en Excel.');
+}
+const LOGOS = ['🚐', '🚌', '🚕', '🚗', '🚙', '🛻', '🚚', '✈️'];
+function editarEmisor(e) {
+  dialogo('Datos de tu negocio', [el('p', {class: 'ancho'}, DEMO ? 'Así salen arriba en tu factura. En la práctica el RTN va en equis: no escribas el tuyo.' : 'Así salen arriba en tu factura.'),
+    campo('Nombre del negocio', 'nombre', e.nombre, {required: true, maxlength: 60, ancho: true}), campo('Dirección', 'direccion', e.direccion, {maxlength: 90, ancho: true}), campo('Teléfono', 'telefono', e.telefono, {maxlength: 20}), campo('Correo', 'correo', e.correo, {maxlength: 60}),
+    lista('Logo de práctica', 'logo', e.logo || LOGOS[0], LOGOS.map(x => [x, x]))], f => { exigir(f.nombre.trim(), 'Escribe el nombre del negocio.'); Object.assign(e, f, {nombre: f.nombre.trim()}); });
+}
+function tarjetaCai(e) {
+  const a = rango(e), usadas = Math.max(0, e.siguiente - e.desde), total = e.hasta - e.desde + 1;
+  if (!e.cai) return el('section', {class: 'tarjeta'}, el('h2', {}, 'Tu autorización para facturar'), el('p', {class: 'aviso'}, 'Todavía no hay CAI. Escríbelo en Ajustes.'));
+  const pedible = !e.proximo && (!a.vigente || a.dias !== null && a.dias <= 60);
+  const [bien, texto] = !a.vigente ? [false, a.vencido ? 'Venció el ' + fecha(e.limite) + '. No puedes facturar hasta tener otro.' : 'Usaste todo el rango. No puedes facturar hasta tener otro.']
+    : e.proximo ? [true, 'Ya tienes el siguiente rango: del ' + e.proximo.desde + ' al ' + e.proximo.hasta + '. Entra solo cuando este se acabe o venza.']
+    : a.dias === null ? [true, 'Vigente.'] : [a.dias > 60, 'Vence en ' + a.dias + ' días.' + (a.dias <= 60 ? ' Ya puedes pedir el siguiente.' : '')];
+  const barra = el('div', {class: 'medidor', role: 'img', 'aria-label': 'Usadas ' + usadas + ' de ' + total}, el('i', {}));
+  barra.firstChild.style.width = Math.max(2, usadas / total * 100) + '%';
+  const par = (k, x) => el('div', {}, el('dt', {}, k), el('dd', {}, x));
+  return el('section', {class: 'tarjeta'}, el('h2', {}, 'Tu autorización para facturar'), el('p', {class: 'estado' + (bien ? '' : ' falta')}, texto),
+    el('dl', {}, par('CAI', e.cai), par('Sigue la factura', a.vigente ? facturaNum(e, e.siguiente) : '—'), par('Rango autorizado', 'Del ' + e.desde + ' al ' + e.hasta), par('Fecha límite', fecha(e.limite)), e.sinUsar ? par('Quedaron sin usar', e.sinUsar + ' · se avisan al SAR') : null),
+    barra, el('p', {class: 'sub'}, 'Usadas ' + usadas + ' de ' + total + '.'),
+    DEMO ? el('div', {class: 'acciones'}, boton('Pedir el siguiente rango', () => {
+      e.proximo = {desde: e.hasta + 1, hasta: e.hasta + 50, limite: masDias(hoy(), 365)};
+      rango(e); guardar(); pintar(); decir('Rango de práctica listo. De verdad se pide en la Oficina Virtual del SAR.');
+    }, {class: 'principal', disabled: !pedible}), a.vigente ? boton('¿Y si se vence?', () => { e.limite = masDias(hoy(), -1); e.proximo = null; guardar(); pintar(); decir('Hicimos como si el CAI hubiera vencido. Intenta facturar y después pide otro rango.'); }) : null)
+      : el('div', {class: 'acciones'}, el('a', {class: 'boton', href: '#ajustes'}, 'Cambiar CAI y rango')),
+    DEMO ? el('p', {}, el('a', {href: 'autoimpresor.html', target: '_blank', rel: 'noopener'}, 'Cómo se saca el CAI de verdad')) : null);
+}
+function pantallaFiscal() {
+  const filas = libro(), suma = k => porMoneda(filas, f => f[k]);
+  const negocio = e => el('section', {class: 'tarjeta'}, el('h2', {}, 'Datos de tu negocio'), el('div', {class: 'muestra-emisor'}, el('div', {class: 'emisor'}, el('i', {'aria-hidden': 'true'}, e.logo || '🚐'), el('h3', {}, e.nombre), el('p', {}, 'RTN ' + (e.rtn || 'XXXXXXXXXXXXXX')), el('p', {}, e.direccion || ''), el('p', {}, [e.telefono && 'Tel. ' + e.telefono, e.correo].filter(Boolean).join(' · ')))),
+    boton('Cambiar datos y logo', () => editarEmisor(e), {class: 'principal'}));
+  return [el('div', {class: 'titulo'}, el('h1', {}, 'Mi CAI')), db.emisores.map(e => el('div', {class: 'dos'}, tarjetaCai(e), negocio(e))),
+    el('h2', {}, 'Libro de ventas'),
+    el('div', {class: 'cifras'}, cifra('Facturado', suma('total'), '', filas.length + (filas.length === 1 ? ' documento' : ' documentos')), cifra('ISV que cobraste', suma('isv')), cifra('Exento', suma('exento'))),
+    el('div', {class: 'titulo'}, el('p', {class: 'sub'}, 'Las anuladas salen en cero y las notas de crédito restan.'), boton('Descargar para el contador', descargarLibro, {class: 'principal', disabled: !filas.length})),
+    tabla(['Documento', 'Fecha', 'Cliente', 'Estado', 'Exento', 'Gravado', 'ISV', 'Total'], filas.reverse().map(f => [el('span', {}, f.numero, el('small', {}, f.tipo)), fecha(f.fecha), f.cliente, el('span', {class: 'etiqueta ' + (f.estado === 'Anulada' ? 'anulado' : 'realizado')}, f.estado), dinero(f.exento, f.moneda), dinero(f.gravado, f.moneda), dinero(f.isv, f.moneda), dinero(f.total, f.moneda)]), 'Cada factura, nota y anulación aparece aquí sola.')];
 }
 
 function pantallaClientes() {
@@ -913,11 +1087,14 @@ function pintar(foco) {
   const [ruta, id] = location.hash.slice(1).split('/');
   const viaje = ruta === 'viaje' && db.viajes.find(v => v.id === id);
   const contrato = ruta === 'contrato' && contratoDe(id);
-  const pantallas = {nuevo: pantallaNuevo, viajes: pantallaViajes, contratos: pantallaContratos, clientes: pantallaClientes, tarifas: pantallaTarifas, resumen: pantallaResumen, ajustes: pantallaAjustes};
+  const pantallas = {nuevo: pantallaNuevo, viajes: pantallaViajes, contratos: pantallaContratos, facturas: pantallaFacturas, fiscal: pantallaFiscal, clientes: pantallaClientes, tarifas: pantallaTarifas, resumen: pantallaResumen, ajustes: pantallaAjustes};
   const actual = viaje ? (viaje.mes ? 'contratos' : 'viajes') : contrato ? 'contratos' : Object.hasOwn(pantallas, ruta) ? ruta : 'nuevo';
   document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + actual ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   document.getElementById('negocio').textContent = db.emisores[0].nombre;
-  app.replaceChildren(...[guia(), viaje ? pantallaViaje(viaje) : contrato ? pantallaContrato(contrato) : pantallas[actual]()].flat(Infinity).filter(Boolean));
+  const sinCai = db.emisores.some(e => e.cai && !rango(e).vigente);
+  const avisoCai = db.emisores.some(e => { const a = rango(e); return e.cai && !e.proximo && (!a.vigente || a.dias !== null && a.dias <= 60); });
+  document.querySelector('nav a[href="#fiscal"]').classList.toggle('pide', avisoCai);
+  app.replaceChildren(...[guia(), sinCai && actual !== 'fiscal' ? el('p', {class: 'aviso'}, 'Tu CAI venció o se acabó: puedes anotar pagos, pero no facturar. ', el('a', {href: '#fiscal'}, 'Pedir otro rango')) : null, viaje ? pantallaViaje(viaje) : contrato ? pantallaContrato(contrato) : pantallas[actual]()].flat(Infinity).filter(Boolean));
   if (typeof foco === 'string') document.getElementById(foco)?.focus({preventScroll: true});
 }
 
@@ -942,7 +1119,7 @@ function ejemplo() {
   return {inicio: Date.now(), contratos: [k],
     emisores: [{id: 'e1', nombre: 'Transportes Ejemplo', sigla: 'EJ', rtn: 'XXXX-XXXX-XXXXXX', direccion: 'Tegucigalpa (dirección de ejemplo)', correo: 'correo@ejemplo.hn', telefono: 'XXXX-XXXX', cuenta: 'Transferencia bancaria a cuenta de Banco XXXX',
       lema: 'Servicio de transporte privado de personal', ciudad: 'Tegucigalpa, M.D.C., Honduras', unidad: 'Microbús de techo alto, modelo XXXX',
-      cai: 'XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XX', prefijo: '000-001-01-', desde: 1, hasta: 50, siguiente: 4, limite: en(60), impuesto: 'exento', cotizacion: 2, contrato: 2}],
+      cai: 'XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XX', prefijo: 'XXX-XXX-01-', desde: 1, hasta: 50, siguiente: 4, limite: en(45), impuesto: 'exento', cotizacion: 2, contrato: 2}],
     clientes: [{id: 'c1', nombre: 'Empresa Ejemplo S.A.', rtn: 'XXXX-XXXX-XXXXXX', direccion: '', contacto: '', telefono: ''}, {id: 'c2', nombre: 'Colegio Ejemplo', rtn: 'XXXX-XXXX-XXXXXX', direccion: '', contacto: '', telefono: ''}],
     viajes: [{id: 'v1', numero: 'EJ-TRP-0001', emisor: 'e1', cliente: 'c1', fecha: en(0), salida: en(3), regreso: en(4), origen: 'Tegucigalpa', destino: 'San Pedro Sula', ida: true,
       pasajeros: 4, conductor: '', vehiculo: '', moneda: 'HNL', precio: 920000, anticipo: 50, impuesto: 'exento', estado: 'confirmado', gastos: [{id: 'g1', tipo: 'Combustible', detalle: '', monto: 250000}],
@@ -979,7 +1156,7 @@ function iniciar() {
   preparar();
   guardar();
   const sonido = document.getElementById('sonido');
-  const rotular = () => { sonido.textContent = conSonido() ? '🔔 Sonido' : '🔕 Silencio'; sonido.setAttribute('aria-pressed', String(conSonido())); };
+  const rotular = () => { sonido.replaceChildren(conSonido() ? '🔔' : '🔕', el('span', {class: 'largo'}, conSonido() ? ' Sonido' : ' Silencio')); sonido.setAttribute('aria-label', 'Sonido'); sonido.setAttribute('aria-pressed', String(conSonido())); };
   sonido.addEventListener('click', () => { try { sessionStorage.setItem('legacy.sonido', conSonido() ? 'no' : 'si'); } catch { /* sin almacenamiento */ } rotular(); campana(); });
   rotular();
   document.getElementById('de-cero')?.addEventListener('click', () => { if (confirm('Se borran los viajes de práctica. ¿Continuar?')) empezarDeCero('Práctica reiniciada.'); });

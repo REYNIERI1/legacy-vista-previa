@@ -169,7 +169,7 @@ main{grid-row:3;grid-column:2;align-self:start}
 @media (max-width:620px){
 .barra{padding:8px 12px;gap:8px}.barra .marca{margin-right:auto}.barra p{order:3;width:100%;margin:0}
 .barra button,.barra .boton{padding:0 10px;font-size:.85rem}
-.menu-app{padding:6px 8px;display:grid;grid-template-columns:repeat(4,1fr)}
+.menu-app{padding:6px 8px;display:grid;grid-template-columns:repeat(3,1fr)}
 .menu-app a{text-align:center;padding-inline:2px;font-size:.88rem}
 .emoji{height:60px;font-size:2rem}
 .metodos button{font-size:.74rem}
@@ -226,3 +226,65 @@ textarea{display:block;width:100%;font:inherit;font-weight:400;margin-top:3px;pa
 .datos>.ancho{grid-column:1/-1;margin:0}
 .datos .nota b{color:var(--tinta)}
 @media (min-width:621px) and (max-width:999px){.menu-app{flex-wrap:wrap}}
+
+/* ===== Factura completa, igual que en los otros rubros ===== */
+.ventana.de-documento{width:min(440px,100% - 20px)}
+.segmento.papel{margin:12px 18px 0}.segmento.papel button{min-height:44px}
+.recibo{position:relative;background:#fff;overflow:hidden;padding:22px 24px;font-size:.86rem;color:var(--tinta)}
+.recibo p{margin:0}
+.emisor{text-align:center}.ventana .recibo .emisor{display:block;position:static;border:0;padding:0}
+.emisor i{font-style:normal;font-size:2rem;line-height:1.1;display:block}
+.emisor h3{font-size:1.2rem;margin:0 0 2px;color:var(--petroleo);overflow-wrap:anywhere}
+.emisor p{margin:0;color:var(--gris);overflow-wrap:anywhere}
+.recibo .sello-recibo{text-align:center;font-weight:800;font-size:.75rem;letter-spacing:.06em;border-block:1px dashed #8d99a1;padding:6px 0;margin:10px 0}
+.recibo dl{margin:0 0 12px}.recibo dl div{border:0;padding:0;gap:12px}.recibo dt{color:var(--gris)}.recibo dd{font-weight:400;overflow-wrap:anywhere}
+.recibo table{width:100%;border-collapse:collapse;font-size:.84rem;margin-bottom:10px;border-block:1px solid var(--tinta)}
+.recibo th,.recibo td{padding:6px 3px;vertical-align:top;text-align:left;border-bottom:1px solid var(--linea)}
+.recibo :is(th,td):nth-child(n+3){text-align:right;white-space:nowrap}
+.recibo td small{display:block;color:var(--gris)}
+.recibo .sumas .gran{font-size:1.25rem;font-weight:800;border-block:1px solid var(--tinta);padding:6px 0;margin:4px 0}.recibo .gran dt{color:var(--tinta)}.recibo .gran dd{font-weight:800}
+.recibo .letras{border:1px solid var(--linea);border-radius:8px;padding:8px 10px;font-weight:700;margin:0 0 10px}
+.recibo .legal{font-size:.78rem;border-top:1px dashed #8d99a1;padding-top:8px}
+.recibo .centrado{text-align:center;color:var(--gris)}
+.recibo .anulada{position:absolute;inset:34% 0 auto;text-align:center;font-size:3.4rem;font-weight:900;letter-spacing:.08em;color:#a32d2055;transform:rotate(-22deg);pointer-events:none;z-index:1}
+@media (min-width:621px){
+.ventana.hoja-carta{width:min(860px,100% - 20px)}
+.hoja-carta .visor{background:var(--crema);padding:18px;margin-top:12px}.hoja-carta .visor .recibo{box-shadow:0 10px 30px #102b3f22}
+.recibo.carta{display:grid;grid-template-columns:1fr 1fr;gap:0 28px;padding:30px 34px;font-size:.92rem}
+.carta>*{grid-column:1/-1}
+.ventana .recibo.carta .emisor,.carta .emisor{display:grid;grid-template-columns:auto 1fr;gap:0 16px;text-align:left}
+.carta .emisor i{grid-row:1/5;font-size:3.4rem;align-self:center}.carta .emisor h3{font-size:1.5rem}
+.carta .generales{display:grid;grid-template-columns:1fr 1fr;gap:4px 28px}
+.recibo.carta table{font-size:.92rem}
+.carta .sumas{grid-column:2;grid-row:5/7}.recibo.carta .letras{grid-column:1;align-self:start}.recibo.carta .legal{grid-column:1;border:0;padding:0}
+}
+.suyo{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:.9rem;color:var(--gris);overflow-wrap:anywhere}
+.suyo .enlace,.tabla .enlace{color:var(--verde);text-decoration:underline;text-underline-offset:3px;padding:0 4px}
+.mas-datos{border:1px solid var(--linea);border-radius:12px;padding:0 14px}.mas-datos summary{padding:12px 0;font-weight:700;cursor:pointer}.mas-datos .rejilla{padding-bottom:14px}
+.rejilla>p{margin:0}.rejilla>.ancho{grid-column:1/-1}
+.dos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.medidor{height:12px;border-radius:99px;background:var(--crema);border:1px solid var(--linea);overflow:hidden;margin:12px 0 6px}.medidor i{display:block;height:100%;background:var(--verde)}
+.tarjeta dd{overflow-wrap:anywhere}.tabla button{white-space:nowrap}.corto{display:none}.tarjeta .sub{margin:0}.titulo .sub{margin:0}
+.muestra-emisor{border:1px dashed #8d99a1;border-radius:12px;padding:16px;margin-bottom:14px;font-size:.88rem}
+.etiqueta.ojo{background:#fdf2d8;color:#7a5300}
+.tabla{overflow-x:auto;background:#fff;border:1px solid var(--linea);border-radius:16px;margin-bottom:18px}
+.tabla table{width:100%;border-collapse:collapse}.tabla th,.tabla td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--linea)}.tabla tr:last-child td{border-bottom:0}
+.tabla td small{display:block;color:var(--gris)}
+.tabla td:is(:first-child,:nth-child(2)){white-space:nowrap}.tabla .acciones{gap:6px}.tabla .acciones button{padding:0 12px}
+.menu-app .pide::after{content:"!";display:inline-grid;place-items:center;width:20px;height:20px;margin-left:6px;border-radius:99px;background:var(--oro);color:var(--noche);font-size:.78rem;font-weight:800}
+.menu-app .pide[aria-current]::after{background:var(--noche);color:var(--oro)}
+@media (max-width:860px){
+.dos{grid-template-columns:minmax(0,1fr)}
+.tabla thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.tabla table,.tabla tbody{display:block}
+.tabla tr{display:grid;grid-template-columns:1fr 1fr;padding:10px 6px;border-bottom:2px solid var(--linea)}.tabla tr:last-child{border-bottom:0}
+.tabla td{display:block;border:0;padding:3px 8px;min-width:0}.tabla td::before{content:attr(data-t);display:block;font-size:.76rem;color:var(--gris)}
+.tabla td:first-child{grid-column:1/-1;font-weight:700}.tabla td:first-child::before,.tabla td[data-t=""]::before{display:none}
+.tabla td[data-t=""]{grid-column:1/-1;padding-top:6px}.tabla .acciones{flex-wrap:wrap}.tabla .enlace{padding:0;min-height:30px}
+}
+@media print{
+#impresion.ticket{max-width:80mm;margin:0 auto}#impresion.ticket .recibo,#impresion.carta .recibo{padding:0}
+#impresion .recibo{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+@media (max-width:620px){.largo{display:none}.corto{display:inline}.barra .marca{font-size:0}.barra .marca::before{font-size:1.6rem;margin:0}.barra .marca{margin-right:0}.barra p{order:0;width:auto;flex:1;min-width:0;margin:0;font-size:.9rem;overflow-wrap:anywhere}}
+@media (min-width:861px) and (max-width:1250px){.tabla th,.tabla td{padding:10px 8px;font-size:.92rem}}

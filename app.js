@@ -1,7 +1,7 @@
 'use strict';
 /* Interfaz del sistema de práctica. Todo el texto se inserta con textContent. */
 const raiz = document.getElementById('app');
-let vistas = [['vender', 'Vender'], ['ventas', 'Ventas'], ['inventario', 'Inventario'], ['compras', 'Compras'], ['gastos', 'Gastos'], ['fiado', 'Clientes'], ['caja', 'Caja'], ['fiscal', 'Facturación'], ['resumen', 'Resumen']];
+let vistas = [['vender', 'Vender'], ['ventas', 'Facturas'], ['inventario', 'Inventario'], ['fiado', 'Clientes'], ['fiscal', 'Mi CAI'], ['compras', 'Compras'], ['gastos', 'Gastos'], ['caja', 'Caja'], ['resumen', 'Resumen']];
 let negocio = null;
 let carrito = new Map();
 let rebaja = null;
@@ -378,7 +378,7 @@ function pedirCliente(vacio = 'Consumidor final') {
 function cotizar() {
   const actual = cuentaActual();
   const cliente = pedirCliente();
-  preguntar('Cotización', [el('p', {class: 'ayuda'}, 'Das el precio por escrito y no baja la existencia. Cuando acepte, la ' + (esAutoimpresor() ? 'facturas desde Cotizaciones' : 'vendes desde Ventas') + ' con ese mismo precio.'), cliente.caja,
+  preguntar('Cotización', [el('p', {class: 'ayuda'}, 'Das el precio por escrito y no baja la existencia. Cuando acepte, la ' + (esAutoimpresor() ? 'facturas desde Cotizaciones' : 'vendes desde Facturas') + ' con ese mismo precio.'), cliente.caja,
     el('p', {class: 'apagar'}, el('span', {}, 'Total cotizado'), el('strong', {}, lempiras(actual.total)))], 'Guardar cotización', () => {
     negocio.registrar({tipo: 'cotizacion', lineas: lineasDe(), descuento: actual.descuento, cliente: cliente.indice()});
     vaciar();
@@ -789,7 +789,7 @@ function ventas() {
     v.anulada ? el('span', {class: 'etiqueta grave'}, 'Anulada') : v.devuelto ? marca('Devuelto ' + lempiras(v.devuelto), true) : marca('Completa'),
     acciones(numeroFactura(v.numero), () => factura(v), v.lineas.some((l, k) => v.devueltas[k] < l.n) && ['Devolver', () => devolver(v)], !v.devuelto && ['Anular', () => anular(v)])]);
   const notas = [...negocio.estado.notas].reverse().map(n => [numeroNota(n.numero), fecha(n.hora), numeroFactura(n.factura), lempiras(n.total), acciones(numeroNota(n.numero), () => verNota(n))]);
-  return [esAutoimpresor() ? null : el('h2', {}, 'Facturas'), facturas.length ? el('p', {class: 'ayuda'}, el('b', {}, 'Devolver'), ': el cliente regresa algo y le haces una nota de crédito. ', el('b', {}, 'Anular'), ': la factura salió con un error.') : null,
+  return [facturas.length ? el('p', {class: 'ayuda'}, el('b', {}, 'Devolver'), ': el cliente regresa algo y le haces una nota de crédito. ', el('b', {}, 'Anular'), ': la factura salió con un error.') : null,
     tabla(['Factura', 'Hora', 'Cliente', 'Pago', 'Total', 'Estado', ''], facturas, (esAutoimpresor() ? 'Haz una factura' : 'Cobra una venta') + ' y aparecerá aquí. Desde aquí se devuelve y se anula.'),
     ...(esAutoimpresor() ? [] : [el('h2', {}, 'Cotizaciones'), tablaCotizaciones()]),
     ...(notas.length ? [el('h2', {}, 'Notas de crédito'), tabla(['Nota', 'Hora', 'Factura', 'Total', ''], notas)] : [])].filter(Boolean);
