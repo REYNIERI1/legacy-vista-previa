@@ -689,8 +689,8 @@ details.guia{position:relative}
 /* ===== Precios: una factura por plan ===== */
 .franja.precios{padding-block:clamp(30px,4.5vw,56px)}.precios .titular{max-width:760px;margin-bottom:44px}.precios .titular h1{margin-bottom:.25em}.precios .titular p{margin-bottom:1em}
 .junto{display:inline-flex;text-align:left;cursor:pointer;background:#fff;border:1px solid var(--linea);border-radius:99px;padding:4px 8px 4px 18px}.junto b{background:var(--oro-suave);color:#4c3b05;border-radius:99px;padding:5px 14px;font-size:.88rem;white-space:nowrap}
-.planes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 26px}
-.plan{position:relative;display:grid;grid-row:span 5;grid-template-rows:subgrid;background:#fff;padding:26px 26px 22px;border-top:7px solid var(--petroleo);border-radius:12px 12px 0 0;filter:drop-shadow(0 18px 26px #102b3f24)}
+.planes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 26px;filter:drop-shadow(0 18px 26px #102b3f24)}
+.plan{position:relative;display:grid;grid-row:span 5;grid-template-rows:subgrid;background:#fff;padding:26px 26px 22px;border-top:7px solid var(--petroleo);border-radius:12px 12px 0 0}
 .plan::after{content:"";position:absolute;inset:100% 0 auto;height:10px;background:linear-gradient(135deg,#fff 50%,transparent 0) 0 0/20px 10px repeat-x,linear-gradient(225deg,#fff 50%,transparent 0) 0 0/20px 10px repeat-x}
 .plan>header{text-align:center}.plan h2{font-size:1.3rem;letter-spacing:.12em;text-transform:uppercase;margin:0 0 4px}.plan>header p{margin:0 0 14px;color:var(--gris);text-wrap:balance}
 .cobro-plan{text-align:center;border-block:1px dashed #8d99a1;padding:14px 0 20px}.cobro-plan .boton{display:flex;margin-top:14px}
@@ -702,5 +702,6 @@ details.guia{position:relative}
 .viene .ico{stroke:#a37d0d}
 .estrella{border-top-color:var(--oro)}
 .timbre{position:absolute;top:-24px;right:16px;margin:0;transform:rotate(-4deg);background:#fff;color:var(--verde);border:2px solid;border-radius:8px;padding:3px 12px;font-size:.78rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
-@media (max-width:960px){.planes{grid-template-columns:minmax(0,480px);justify-content:center;gap:0}.plan{grid-row:auto;grid-template-rows:none;margin-bottom:50px}.plan:last-child{margin-bottom:0}}
+@media (min-width:621px) and (max-width:960px){.planes{gap:0 clamp(8px,1.4vw,12px)}.plan{padding:22px clamp(10px,1.8vw,14px) 18px}.plan h2{font-size:1.08rem;letter-spacing:.05em}.plan>header p,.plan dl,.cubre li{font-size:.92rem}.monto{flex-direction:column;align-items:center;gap:0}.monto strong{font-size:clamp(2rem,4.6vw,2.4rem)}.al-dia{font-size:.88rem}.cubre li{gap:7px}.hereda{padding:14px 10px;font-size:.9rem}.hereda b{font-size:1rem}}
+@media (max-width:620px){.planes{grid-template-columns:minmax(0,480px);justify-content:center;gap:0}.plan{grid-row:auto;grid-template-rows:none;margin-bottom:50px}.plan:last-child{margin-bottom:0}}
 @media (max-width:380px){.plan{padding-inline:18px}.junto{padding-left:12px}.junto b{padding-inline:10px;font-size:.82rem}}
