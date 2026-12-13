@@ -106,7 +106,7 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;color:var(--petroleo)}
 .producto small.poco{color:var(--rojo);font-weight:700}
 .cuenta{background:var(--papel);border:1px solid var(--linea);border-radius:var(--r);padding:18px;box-shadow:var(--sombra)}
 .cuenta ul{list-style:none;margin:0;padding:0}
-.cuenta li{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--linea)}
+.cuenta li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--linea)}
 .paso{display:inline-flex;align-items:center;gap:8px}
 .paso button{width:44px;padding:0}
 .total{display:flex;justify-content:space-between;align-items:baseline;font-size:1.2rem;margin:14px 0}
@@ -682,3 +682,6 @@ details.guia{position:relative}
 .modulos .art{justify-self:start}
 .modulos h3,.situaciones h3{margin-bottom:2px}
 }
+.tabla td[data-t="Total"]{white-space:nowrap}
+.cuenta li>:last-child:not(:first-child){white-space:nowrap}.cuenta li>span:first-child{hyphens:auto;overflow-wrap:break-word}
+@media (min-width:421px){.cuenta .paso{gap:3px}}
