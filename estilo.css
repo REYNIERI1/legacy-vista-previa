@@ -440,3 +440,5 @@ small.mal{display:block;margin-bottom:8px;font-weight:700}
 .tabla td .botones{justify-content:flex-end;margin-left:auto}
 }
 @media (min-width:621px) and (max-width:999px){.sistema .menu-app{flex-wrap:wrap}}
+.pendiente{margin:18px 0 0;background:#fdf2d8;border-radius:12px;padding:14px 18px}
+.foto.otro{background:linear-gradient(150deg,#1b4059,var(--noche))}
