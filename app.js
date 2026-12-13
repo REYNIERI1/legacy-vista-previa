@@ -1,13 +1,17 @@
 'use strict';
 /* Interfaz del sistema de práctica. Todo el texto se inserta con textContent. */
 const raiz = document.getElementById('app');
-const vistas = [['vender', 'Vender'], ['ventas', 'Ventas'], ['inventario', 'Inventario'], ['compras', 'Compras'], ['gastos', 'Gastos'], ['fiado', 'Fiado'], ['caja', 'Caja'], ['resumen', 'Resumen']];
+let vistas = [['vender', 'Vender'], ['ventas', 'Ventas'], ['inventario', 'Inventario'], ['compras', 'Compras'], ['gastos', 'Gastos'], ['fiado', 'Fiado'], ['caja', 'Caja'], ['resumen', 'Resumen']];
 let negocio = null;
 let carrito = new Map();
 let rebaja = null;
 let categoria = 'Todos';
 let busqueda = '';
 let reloj = null;
+let destino = null;      // a qué mesa u orden van los productos; null = venta directa
+let notaCocina = '';
+let menuAbierto = false;
+let guiaAbierta = matchMedia('(min-width:1000px)').matches;
 let mensaje = null;
 
 function el(etiqueta, atributos = {}, ...hijos) {
@@ -22,6 +26,9 @@ function el(etiqueta, atributos = {}, ...hijos) {
 }
 const boton = (texto, accion, extra = {}) => el('button', {type: 'button', onclick: accion, ...extra}, texto);
 const centavos = input => input.value === '' || !input.validity.valid ? NaN : Math.round(input.valueAsNumber * 100);
+const conRaton = matchMedia('(pointer:fine)').matches;
+const corta = d => d ? d.split('-').reverse().join('/') : 'Sin fecha';
+const hace = t => { const m = Math.floor((Date.now() - t) / 60000); return m < 1 ? 'ahora mismo' : m < 60 ? 'hace ' + m + ' min' : 'hace ' + Math.floor(m / 60) + ' h ' + m % 60 + ' min'; };
 const fecha = t => new Date(t).toLocaleString('es-HN', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 const vistaActual = () => vistas.some(v => v[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'vender';
 
@@ -50,40 +57,99 @@ const dato = (titulo, valor, nota) => el('div', {class: 'dato'}, el('span', {}, 
 
 /* ---------- Vender ---------- */
 const productos = () => negocio.estado.productos;
+const vivos = () => productos().map((p, i) => [p, i]).filter(([p]) => !p.quitado);
+/* En la cuenta cada renglón se guarda como «producto» o «producto:talla». */
+const llave = (i, v) => v == null ? i : i + ':' + v;
+const partir = k => { const [i, v] = String(k).split(':').map(Number); return [i, v ?? null]; };
+const lineasDe = () => [...carrito].map(([k, n]) => { const [i, v] = partir(k); return [i, n, v]; });
+function enCuenta(i, v) {
+  return lineasDe().reduce((s, [a, n, b]) => s + (a === i && (v == null || b === v) ? n : 0), 0);
+}
+/* Cuánto se puede agregar todavía. Los productos preparados comparten insumos. */
+function libres(i, v) {
+  const receta = productos()[i].receta;
+  if (!receta) return negocio.hay(i, v) - enCuenta(i, v);
+  const usado = k => lineasDe().reduce((s, [a, n]) => s + n * (productos()[a].receta?.find(x => x[0] === k)?.[1] || 0), 0);
+  return Math.min(...receta.map(([k, q]) => Math.floor((negocio.estado.insumos[k].n - usado(k)) / q)));
+}
+const hayPoco = i => negocio.hay(i) <= MINIMO * (productos()[i].unidad ? 100 : 1);
+const textoQueda = (p, n) => n <= 0 ? 'Agotado' : (p.receta ? 'Alcanza para ' : 'Quedan ') + cantidad(n, p.unidad);
 /* Cuenta en pantalla: líneas con su precio, descuento en centavos y total. */
 function cuentaActual() {
-  const lineas = [...carrito].map(([i, n]) => negocio.linea(i, n));
+  const lineas = lineasDe().map(([i, n, v]) => negocio.linea(i, n, v));
   const subtotal = brutoDe(lineas);
-  const pedido = !rebaja ? 0 : rebaja.tipo === '%' ? Math.round(subtotal * rebaja.valor / 100) : rebaja.valor;
+  const pedido = !rebaja || destino ? 0 : rebaja.tipo === '%' ? Math.round(subtotal * rebaja.valor / 100) : rebaja.valor;
   const descuento = pedido < subtotal ? pedido : 0;
   return {lineas, descuento, total: subtotal - descuento};
 }
-function vaciar() { carrito.clear(); rebaja = null; }
-function sumar(i, n, foco) {
-  const antes = carrito.get(i) || 0;
-  const cantidad = Math.min(antes + n, negocio.estado.existencias[i]);
-  cantidad > 0 ? carrito.set(i, cantidad) : carrito.delete(i);
+function vaciar() { carrito.clear(); rebaja = null; notaCocina = ''; }
+function sumar(i, n, foco, v) {
+  const k = llave(i, v);
+  const antes = carrito.get(k) || 0;
+  const ahora = antes + Math.min(n, libres(i, v));
+  ahora > 0 ? carrito.set(k, ahora) : carrito.delete(k);
   if (!carrito.size) rebaja = null;
-  if (cantidad > antes) campana();
+  if (ahora > antes) campana();
   mensaje = null;
-  pintar(foco || (n > 0 ? 'p' + i : 't' + i));
-  return cantidad > antes;
+  pintar(foco || (n > 0 ? 'p' + i : 't' + k));
+  return ahora > antes;
+}
+/* Tocar un producto: con tallas pregunta cuál; por libra o metro pregunta cuánto. */
+function tocar(i, foco) {
+  const p = productos()[i];
+  if (p.tallas) { elegirTalla(i); return true; }
+  if (p.unidad) { pedirMedida(i); return true; }
+  return sumar(i, 1, foco);
+}
+function elegirTalla(i) {
+  const p = productos()[i];
+  const d = ventana(p.nombre, el('div', {class: 'tallas'}, p.tallas.map((t, v) => {
+    const quedan = libres(i, v);
+    return boton([el('strong', {}, t.nombre), el('small', {}, quedan ? 'Quedan ' + quedan : 'Agotada')], () => { d.close(); sumar(i, 1, null, v); }, {disabled: !quedan});
+  })));
+  d.classList.add('chica');
+}
+function pedirMedida(i) {
+  const p = productos()[i];
+  const antes = carrito.get(i) || 0;
+  const tope = libres(i) + antes;
+  const nombre = UNIDADES[p.unidad] + 's';
+  const medida = el('input', {type: 'number', min: 0.01, step: '0.01', max: tope / 100, inputmode: 'decimal', value: antes ? antes / 100 : null, placeholder: '0.00'});
+  const plata = dinero(antes ? importe(p.precio, antes, p.unidad) : null);
+  const queda = el('p', {class: 'cambio', 'aria-live': 'polite'});
+  const leer = () => medida.value === '' ? 0 : Math.round(medida.valueAsNumber * 100);
+  const mostrar = () => { const n = leer(); queda.textContent = n > 0 ? cantidad(n, p.unidad) + ' = ' + lempiras(importe(p.precio, n, p.unidad)) : lempiras(p.precio) + ' cada ' + UNIDADES[p.unidad] + ' · quedan ' + cantidad(tope, p.unidad); };
+  const poner = n => { medida.value = n / 100; plata.value = (importe(p.precio, n, p.unidad) / 100).toFixed(2); mostrar(); };
+  medida.addEventListener('input', () => { const n = leer(); plata.value = n ? (importe(p.precio, n, p.unidad) / 100).toFixed(2) : ''; mostrar(); });
+  plata.addEventListener('input', () => { const c = centavos(plata); medida.value = c > 0 ? Math.round(c * 100 / p.precio) / 100 : ''; mostrar(); });
+  mostrar();
+  preguntar(p.nombre, [el('div', {class: 'pareja'}, campo((p.unidad === 'm' ? 'Cuántos ' : 'Cuántas ') + nombre, medida), campo('O cuánto dinero', plata)),
+    el('div', {class: 'rapidos'}, (p.unidad === 'lb' ? [[25, '¼ lb'], [50, '½ lb'], [100, '1 lb'], [200, '2 lb']] : [[100, '1 m'], [500, '5 m'], [1000, '10 m'], [2000, '20 m']]).map(([n, t]) => boton(t, () => poner(n)))), queda],
+  antes ? 'Cambiar' : 'Agregar', () => {
+    const n = leer();
+    if (!(n > 0)) throw Error('Escribe cuánto lleva.');
+    if (n > tope) throw Error('Solo quedan ' + cantidad(tope, p.unidad) + '.');
+    carrito.set(i, n);
+    mensaje = null;
+    campana();
+  }, antes ? {otro: ['Quitar', () => { carrito.delete(i); if (!carrito.size) rebaja = null; }]} : {});
+  medida.focus();
 }
 const sinTildes = t => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const nombreDestino = () => destino.id ? negocio.estado.abiertas.find(c => c.id === destino.id)?.nombre || '' : destino.nombre;
 function vender() {
-  const lista = productos();
-  const tarjetas = lista.map(([nombre, precio, , , emoji, cat, , codigo, quitado], i) => {
-    if (quitado) return null;
-    const quedan = negocio.estado.existencias[i] - (carrito.get(i) || 0);
+  const cerrada = negocio.turno.arqueo !== null;
+  const tarjetas = vivos().map(([p, i]) => {
+    const quedan = libres(i);
     const b = boton([
-      el('i', {class: 'emoji tono' + (i % 6 + 1), 'aria-hidden': 'true'}, emoji),
-      el('strong', {}, nombre), el('span', {}, lempiras(precio)),
-      el('small', {class: quedan <= MINIMO ? 'poco' : ''}, quedan ? 'Quedan ' + quedan : 'Agotado')
-    ], () => sumar(i, 1), {class: 'producto', id: 'p' + i, disabled: !quedan || negocio.turno.arqueo !== null});
-    b.dataset.nombre = sinTildes(nombre) + ' ' + codigo;
-    b.dataset.cat = cat;
+      el('i', {class: 'emoji tono' + (i % 6 + 1), 'aria-hidden': 'true'}, p.emoji),
+      el('strong', {}, p.nombre), el('span', {}, lempiras(p.precio) + (p.unidad ? ' / ' + p.unidad : '')),
+      el('small', {class: quedan <= MINIMO * (p.unidad ? 100 : 1) ? 'poco' : ''}, textoQueda(p, quedan))
+    ], () => tocar(i), {class: 'producto', id: 'p' + i, disabled: quedan <= 0 || cerrada});
+    b.dataset.nombre = sinTildes(p.nombre) + ' ' + p.codigo;
+    b.dataset.cat = p.categoria;
     return b;
-  }).filter(Boolean);
+  });
   const sinResultados = el('p', {class: 'vacio', hidden: true}, 'No hay productos con ese nombre.');
   const filtrar = () => {
     let visibles = 0;
@@ -96,59 +162,81 @@ function vender() {
   const buscar = el('input', {type: 'search', id: 'buscar', class: 'buscador', placeholder: 'Buscar o pasar el lector', 'aria-label': 'Buscar producto por nombre o código', autocomplete: 'off', value: busqueda,
     onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); leerCodigo(e.target.value); } },
     oninput: e => { busqueda = e.target.value; filtrar(); }});
-  const chips = el('div', {class: 'chips', role: 'group', 'aria-label': 'Categorías'}, ['Todos', ...new Set(lista.filter(p => !p[8]).map(p => p[5]))].map((c, i) =>
+  const chips = el('div', {class: 'chips', role: 'group', 'aria-label': 'Categorías'}, ['Todos', ...new Set(vivos().map(([p]) => p.categoria))].map((c, i) =>
     boton(c, () => { categoria = c; pintar('cat' + i); }, {id: 'cat' + i, 'aria-pressed': String(c === categoria)})));
   filtrar();
 
   const actual = cuentaActual();
   const total = actual.total;
   const d = desglose(actual.lineas, actual.descuento);
-  const lineas = actual.lineas.map(({i, n, nombre, precio}) => el('li', {},
-    el('span', {}, nombre),
-    el('span', {class: 'paso'},
-      boton('−', () => sumar(i, -1), {id: 't' + i, 'aria-label': 'Quitar uno de ' + nombre}),
-      el('b', {}, String(n)),
-      boton('+', () => sumar(i, 1), {'aria-label': 'Agregar otro ' + nombre, disabled: n >= negocio.estado.existencias[i]})),
-    el('strong', {}, lempiras(precio * n))));
-  const cerrada = negocio.turno.arqueo !== null;
+  const lineas = actual.lineas.map(l => {
+    const k = llave(l.i, l.v);
+    return el('li', {},
+      el('span', {}, l.nombre),
+      l.unidad ? el('span', {class: 'paso'}, boton(cantidad(l.n, l.unidad), () => pedirMedida(l.i), {id: 't' + k, class: 'medida', 'aria-label': 'Cambiar la cantidad de ' + l.nombre + ': ' + cantidad(l.n, l.unidad)}))
+        : el('span', {class: 'paso'},
+          boton('−', () => sumar(l.i, -1, null, l.v), {id: 't' + k, 'aria-label': 'Quitar uno de ' + l.nombre}),
+          el('b', {}, String(l.n)),
+          boton('+', () => sumar(l.i, 1, null, l.v), {'aria-label': 'Agregar otro ' + l.nombre, disabled: libres(l.i, l.v) <= 0})),
+      el('strong', {}, lempiras(importe(l.precio, l.n, l.unidad))));
+  });
   const esperas = negocio.estado.esperas;
+  const mesa = destino && (destino.clase === 'mesa' || negocio.estado.abiertas.find(c => c.id === destino.id)?.clase === 'mesa');
+  const hacer = destino ? enviar : () => cobrar();
+  const verbo = destino ? (mesa ? 'Enviar a cocina' : 'Agregar') : 'Cobrar';
   const cuenta = el('aside', {class: 'cuenta', 'aria-label': 'Cuenta actual'},
-    el('h2', {}, 'Venta en proceso'),
-    el('p', {class: 'num'}, numeroFactura(negocio.estado.factura + 1)),
-    esperas.length ? el('div', {class: 'esperas', role: 'group', 'aria-label': 'Cuentas en espera'}, el('span', {}, 'En espera'), esperas.map(x =>
+    el('h2', {}, destino ? nombreDestino() : 'Venta en proceso'),
+    destino ? el('p', {class: 'num'}, mesa ? 'Lo que envíes sale en la cocina y queda en la mesa' : 'Se suma a la orden y sale del inventario') : el('p', {class: 'num'}, numeroFactura(negocio.estado.factura + 1)),
+    esperas.length && !destino ? el('div', {class: 'esperas', role: 'group', 'aria-label': 'Cuentas en espera'}, el('span', {}, 'En espera'), esperas.map(x =>
       boton('⏸ ' + x.nombre, () => retomar(x), {title: 'Seguir con esta cuenta'}))) : null,
     lineas.length ? el('ul', {}, lineas) : el('p', {class: 'vacio'}, 'Toca un producto para agregarlo.'),
-    total ? el('div', {class: 'acciones-cuenta'}, boton(d.descuento ? 'Cambiar descuento' : 'Descuento', descontar, {id: 'descuento'}), boton('En espera', dejarEnEspera, {id: 'espera'}), boton('Cotizar', cotizar, {id: 'cotizar'})) : null,
+    total && !destino ? el('div', {class: 'acciones-cuenta'}, boton(d.descuento ? 'Cambiar descuento' : 'Descuento', descontar, {id: 'descuento'}), boton('En espera', dejarEnEspera, {id: 'espera'}), boton('Cotizar', cotizar, {id: 'cotizar'}),
+      negocio.rubro.apartados ? boton('Apartar', apartar, {id: 'apartar', disabled: cerrada}) : null) : null,
+    mesa && total ? campo('Nota para la cocina', el('input', {type: 'text', id: 'nota-cocina', maxlength: 80, autocomplete: 'off', placeholder: 'Sin cebolla, bien cocido…', value: notaCocina, oninput: e => { notaCocina = e.target.value; }})) : null,
     el('dl', {class: 'impuestos'}, [...(d.descuento ? [['Subtotal', d.subtotal], ['Descuento' + (rebaja.tipo === '%' ? ' ' + rebaja.valor + ' %' : ''), -d.descuento]] : []), ['Exento', d.exento], ['Gravado 15 %', d.gravado], ['ISV 15 %', d.isv]].map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, lempiras(v))))),
     el('p', {class: 'total'}, el('span', {}, 'Total'), el('strong', {id: 'total'}, lempiras(total))),
-    boton(total ? 'Cobrar ' + lempiras(total) : 'Cobrar', () => cobrar(), {class: 'principal grande', id: 'cobrar', disabled: !total || cerrada}),
-    total ? boton('Vaciar cuenta', () => { vaciar(); pintar(); }, {class: 'suave'}) : null);
-  const piezas = [...carrito.values()].reduce((s, n) => s + n, 0);
-  const atajo = total ? boton('Cobrar ' + piezas + (piezas === 1 ? ' producto · ' : ' productos · ') + lempiras(total), () => cobrar(), {class: 'principal atajo', disabled: cerrada}) : null;
-  return el('div', {class: 'venta'}, el('div', {}, buscar, chips, el('div', {class: 'productos'}, tarjetas), sinResultados), cuenta, atajo);
+    boton(total ? verbo + ' ' + lempiras(total) : verbo, hacer, {class: 'principal grande', id: 'cobrar', disabled: !total || cerrada, title: 'Tecla F2'}),
+    total ? boton('Vaciar cuenta', () => { vaciar(); pintar(); }, {class: 'suave'}) : null,
+    destino ? boton('Volver sin agregar', () => { destino = null; vaciar(); location.hash = negocio.rubro.propio[2]; }, {class: 'suave'}) : null);
+  const piezas = actual.lineas.reduce((s, l) => s + (l.unidad ? 1 : l.n), 0);
+  const atajo = total ? boton(verbo + ' ' + piezas + (piezas === 1 ? ' producto · ' : ' productos · ') + lempiras(total), hacer, {class: 'principal atajo', disabled: cerrada}) : null;
+  return el('div', {class: 'venta'}, el('div', {}, destino ? el('p', {class: 'destino'}, 'Pedido para ', el('strong', {}, nombreDestino())) : null, buscar, chips, el('div', {class: 'productos'}, tarjetas), sinResultados), cuenta, atajo);
+}
+function enviar() {
+  const {id, clase, nombre} = destino;
+  try { negocio.registrar({tipo: id ? 'sumarCuenta' : 'abrirCuenta', id, clase, nombre, lineas: lineasDe(), nota: notaCocina}); }
+  catch (e) { avisar('No se pudo', e.message, 'mal'); return; }
+  const c = id ? negocio.estado.abiertas.find(x => x.id === id) : negocio.estado.abiertas.at(-1);
+  destino = null;
+  vaciar();
+  mensaje = null;
+  location.hash = negocio.rubro.propio[2];
+  avisar(c.clase === 'mesa' ? 'Pedido en cocina' : 'Agregado', c.nombre + ' lleva ' + lempiras(brutoDe(c.lineas)));
+  if (c.clase !== 'mesa') verCuenta(c.id);
 }
 
 /* El lector de códigos escribe los números y manda Enter, igual que un teclado. */
 function leerCodigo(texto) {
   const t = sinTildes(texto.trim());
   if (!t) return;
-  const vivos = productos().map((p, i) => [p, i]).filter(([p]) => !p[8]);
-  const iguales = vivos.filter(([p]) => p[7] && sinTildes(p[7]) === t);
-  const parecidos = iguales.length ? iguales : vivos.filter(([p]) => sinTildes(p[0]).includes(t));
+  const iguales = vivos().filter(([p]) => p.codigo && sinTildes(p.codigo) === t);
+  const parecidos = iguales.length ? iguales : vivos().filter(([p]) => sinTildes(p.nombre).includes(t));
   if (parecidos.length > 1) return;
   if (!parecidos.length) avisar('No encontrado', 'Ningún producto con «' + texto.trim().slice(0, 30) + '». Agrégalo en Inventario.', 'ojo');
   else if (negocio.turno.arqueo !== null) avisar('Caja cerrada', 'Ábrela en la sección Caja para vender.', 'ojo');
   else {
     const [p, i] = parecidos[0];
     busqueda = '';
-    if (!sumar(i, 1, 'buscar')) avisar('No hay más', 'Solo tienes ' + negocio.estado.existencias[i] + ' de ' + p[0] + '.', 'ojo');
+    if (libres(i) <= 0 || !tocar(i, 'buscar')) avisar('No hay más', 'Solo tienes ' + cantidad(negocio.hay(i), p.unidad) + ' de ' + p.nombre + '.', 'ojo');
+    if (document.getElementById('buscar')) document.getElementById('buscar').value = '';
     return;
   }
   document.getElementById('buscar')?.select();
 }
 document.addEventListener('keydown', e => {
-  if (!negocio || vistaActual() !== 'vender' || e.ctrlKey || e.altKey || e.metaKey || !/^[\p{L}\p{N}]$/u.test(e.key)) return;
-  if (document.querySelector('dialog[open]') || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+  if (!negocio || vistaActual() !== 'vender' || e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  if (e.key === 'F2') { e.preventDefault(); document.getElementById('cobrar')?.click(); return; }
+  if (!/^[\p{L}\p{N}]$/u.test(e.key) || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   document.getElementById('buscar')?.focus();
 });
 
@@ -191,7 +279,7 @@ function descontar() {
   valor.focus();
 }
 function guardarEspera(nombre) {
-  negocio.registrar({tipo: 'espera', nombre, lineas: [...carrito], rebaja});
+  negocio.registrar({tipo: 'espera', nombre, lineas: lineasDe(), rebaja});
   vaciar();
 }
 function dejarEnEspera() {
@@ -205,22 +293,22 @@ function retomar(x) {
     negocio.registrar({tipo: 'retomar', id: x.id});
   } catch (e) { avisar('No se pudo', e.message, 'mal'); return; }
   let falto = false;
-  for (const [i, n] of x.lineas) {
-    const hay = productos()[i][8] ? 0 : Math.min(n, negocio.estado.existencias[i]);
-    if (hay < n) falto = true;
-    if (hay) carrito.set(i, hay);
+  for (const [i, n, v] of x.lineas) {
+    const queda = productos()[i].quitado ? 0 : Math.min(n, libres(i, v));
+    if (queda < n) falto = true;
+    if (queda > 0) carrito.set(llave(i, v), queda);
   }
   rebaja = carrito.size ? x.rebaja : null;
   pintar();
   if (falto) avisar('Revisa la cuenta', 'Mientras esperaba se vendió parte de esos productos.', 'ojo');
 }
 /* Selector de cliente con alta ahí mismo. */
-function pedirCliente() {
+function pedirCliente(vacio = 'Consumidor final') {
   const quien = el('select', {id: 'quien'});
   const nombre = el('input', {type: 'text', maxlength: 40, autocomplete: 'off', placeholder: 'Nombre inventado', 'aria-label': 'Nombre del cliente nuevo'});
   const error = el('small', {class: 'mal', role: 'alert'});
   const llenar = valor => {
-    quien.replaceChildren(el('option', {value: ''}, 'Consumidor final'), ...negocio.estado.clientes.map((c, i) => el('option', {value: i}, c.nombre)), el('option', {value: '+'}, '+ Cliente nuevo'));
+    quien.replaceChildren(el('option', {value: ''}, vacio), ...negocio.estado.clientes.map((c, i) => el('option', {value: i}, c.nombre)), el('option', {value: '+'}, '+ Cliente nuevo'));
     quien.value = valor;
   };
   const agregar = () => {
@@ -241,9 +329,141 @@ function cotizar() {
   const cliente = pedirCliente();
   preguntar('Cotización', [el('p', {class: 'ayuda'}, 'Das el precio por escrito y no baja la existencia. Cuando acepte, la vendes desde Ventas con ese mismo precio.'), cliente.caja,
     el('p', {class: 'apagar'}, el('span', {}, 'Total cotizado'), el('strong', {}, lempiras(actual.total)))], 'Guardar cotización', () => {
-    negocio.registrar({tipo: 'cotizacion', lineas: [...carrito], descuento: actual.descuento, cliente: cliente.indice()});
+    negocio.registrar({tipo: 'cotizacion', lineas: lineasDe(), descuento: actual.descuento, cliente: cliente.indice()});
     vaciar();
   }, {listo: () => verCotizacion(negocio.estado.cotizaciones.at(-1))});
+}
+
+/* ---------- Cuentas abiertas: mesas, órdenes y apartados ---------- */
+const abiertas = clase => negocio.estado.abiertas.filter(c => c.clase === clase);
+const saldoDe = c => brutoDe(c.lineas) - c.pagado;
+function pedirPara(d) { destino = d; mensaje = null; location.hash = 'vender'; pintar(); }
+/* Detalle de una mesa, una orden o un apartado. Se vuelve a dibujar después de cada cambio. */
+function verCuenta(id) {
+  document.querySelector('dialog.de-cuenta')?.close();
+  const c = negocio.estado.abiertas.find(x => x.id === id);
+  if (!c) return;
+  const cerrada = negocio.turno.arqueo !== null;
+  const hacer = evento => {
+    try { negocio.registrar(evento); } catch (e) { avisar('No se pudo', e.message, 'mal'); return; }
+    pintar();
+    verCuenta(id);
+  };
+  const total = brutoDe(c.lineas);
+  const d = ventana(c.numero ? numeroOrden(c.numero) + ' · ' + c.nombre : c.nombre,
+    el('div', {class: 'detalle'},
+      el('p', {class: 'ayuda'}, c.clase === 'mesa' ? 'Abierta ' + hace(c.hora) : c.cliente + ' · ' + fecha(c.hora)),
+      Object.entries(c.datos).some(x => x[1]) ? el('dl', {class: 'cuadre ficha'}, Object.entries(c.datos).filter(x => x[1]).map(([k, v]) => fila(k, /^\d{4}-/.test(v) ? corta(v) : v))) : null,
+      c.lineas.length ? el('ul', {class: 'devueltos'}, c.lineas.map((l, k) => el('li', {}, el('span', {}, renglon(l)), el('span', {class: 'paso'}, el('strong', {}, lempiras(importe(l.precio, l.n, l.unidad))),
+        boton('−', () => hacer({tipo: 'quitarDeCuenta', id, k, n: l.unidad ? l.n : 1}), {'aria-label': 'Quitar ' + (l.unidad ? '' : 'uno de ') + l.nombre, disabled: cerrada}))))) : el('p', {class: 'vacio'}, 'Todavía no tiene productos ni mano de obra.'),
+      el('dl', {class: 'cuadre'}, fila('Total', lempiras(total)), c.pagado ? [fila('Ya pagó', lempiras(c.pagado)), fila('Falta', lempiras(total - c.pagado))] : null),
+      el('div', {class: 'botones'},
+        c.clase === 'apartado' ? null : boton('+ Agregar', () => { d.close(); pedirPara({id}); }, {disabled: cerrada}),
+        c.clase === 'mesa' ? null : boton(c.clase === 'orden' ? 'Anticipo' : 'Recibir abono', () => { d.close(); anticipar(c); }, {disabled: cerrada || saldoDe(c) <= 0}),
+        boton(c.clase === 'mesa' ? 'Ver cuenta' : c.clase === 'orden' ? 'Hoja de recepción' : 'Comprobante', () => documento(c.nombre, () => hojaCuenta(c), ['Listo', () => {}])),
+        boton('Cancelar ' + {mesa: 'mesa', orden: 'orden', apartado: 'apartado'}[c.clase], () => {
+          if (!confirm('¿Cancelar ' + c.nombre + '? Los productos vuelven al inventario' + (c.pagado ? ' y se devuelven ' + lempiras(c.pagado) : '') + '.')) return;
+          hacer({tipo: 'cancelarCuenta', id});
+        }, {disabled: cerrada}))),
+    el('footer', {}, boton('Cerrar', () => d.close()), boton(c.clase === 'mesa' ? 'Cobrar ' + lempiras(total) : saldoDe(c) ? 'Entregar y cobrar ' + lempiras(saldoDe(c)) : 'Entregar', () => { d.close(); cobrar({cuenta: c}); }, {class: 'principal', disabled: cerrada || !total})));
+  d.classList.add('de-cuenta', 'media');
+}
+const formaAnticipo = () => el('select', {}, [['efectivo', 'Efectivo'], ['tarjeta', 'Tarjeta'], ['transferencia', 'Transferencia']].map(([v, t]) => el('option', {value: v}, t)));
+function anticipar(c) {
+  const monto = dinero(null);
+  const pago = formaAnticipo();
+  preguntar(c.clase === 'orden' ? 'Anticipo' : 'Abono al apartado', [el('p', {class: 'apagar'}, el('span', {}, 'Falta'), el('strong', {}, lempiras(saldoDe(c)))), el('div', {class: 'pareja'}, campo('Cuánto paga', monto), campo('Con qué paga', pago))],
+    'Recibir', () => negocio.registrar({tipo: 'anticipo', id: c.id, monto: leerDinero(monto, 'Escribe cuánto paga.'), pago: pago.value}), {listo: () => verCuenta(c.id)});
+  monto.focus();
+}
+function mesas() {
+  const enCocina = c => negocio.estado.comandas.filter(x => x.cuenta === c.id && !x.lista && !x.cancela).length;
+  const cerrada = negocio.turno.arqueo !== null;
+  const total = cuentaActual().total;
+  const pendientes = negocio.estado.comandas.filter(x => !x.lista);
+  return [carrito.size && !destino ? el('p', {class: 'destino'}, 'Tienes una cuenta de ' + lempiras(total) + ' sin cobrar: toca una mesa libre y se la pasas.') : null,
+    el('div', {class: 'mesas'}, negocio.rubro.mesas.map((nombre, i) => {
+      const c = abiertas('mesa').find(x => x.nombre === nombre);
+      const k = c && enCocina(c);
+      return boton([el('strong', {}, nombre), c ? el('span', {}, lempiras(brutoDe(c.lineas))) : el('span', {}, 'Libre'),
+        c ? el('small', {}, k ? 'En cocina' : 'Servida') : el('small', {}, 'Tocar para atender')], () => c ? verCuenta(c.id) : pedirPara({clase: 'mesa', nombre}), {class: 'mesa' + (c ? k ? ' cocinando' : ' ocupada' : ''), id: 'm' + i, disabled: cerrada});
+    })),
+    el('h2', {}, 'Cocina'),
+    pendientes.length ? el('div', {class: 'rejilla comandas'}, pendientes.map(x => el('article', {class: 'tarjeta comanda' + (x.cancela ? ' cancela' : '')},
+      el('header', {}, el('strong', {}, x.nombre), el('small', {'data-desde': x.hora}, hace(x.hora))),
+      x.cancela ? el('p', {class: 'mal'}, 'YA NO PREPARAR') : null,
+      el('ul', {}, x.lineas.map(l => el('li', {}, el('b', {}, l.n + ' × '), l.nombre))),
+      x.nota ? el('p', {class: 'nota-cocina'}, x.nota) : null,
+      boton(x.cancela ? 'Enterado' : 'Listo para servir', () => intentar({tipo: 'comandaLista', id: x.id}, x.nombre + (x.cancela ? ': cambio visto.' : ': pedido listo.')), {class: 'principal'})))) : el('p', {class: 'vacio'}, 'Sin pedidos pendientes. Lo que envíes desde una mesa aparece aquí.')];
+}
+const ESTADOS = ['Recibido', 'En revisión', 'Esperando repuesto', 'Listo para entregar'];
+function ordenes() {
+  const cerrada = negocio.turno.arqueo !== null;
+  const lista = abiertas('orden');
+  return [el('div', {class: 'cabeza'}, el('p', {class: 'ayuda'}, 'Cada vehículo con su hoja: qué trae, qué se le pone y cuánto ha pagado.'), boton('+ Recibir vehículo', recibirVehiculo, {class: 'principal', disabled: cerrada})),
+    lista.length ? el('div', {class: 'rejilla comandas'}, lista.map(c => {
+      const estado = el('select', {'aria-label': 'Estado de ' + c.nombre, onchange: e => intentar({tipo: 'estadoCuenta', id: c.id, estado: e.target.value}, c.nombre + ': ' + e.target.value.toLowerCase() + '.')}, ESTADOS.map(x => el('option', {selected: x === c.estado}, x)));
+      return el('article', {class: 'tarjeta orden'}, el('p', {class: 'num'}, numeroOrden(c.numero)), el('h2', {}, c.nombre), el('p', {}, c.cliente + (c.datos.Placa ? ' · ' + c.datos.Placa : '')), el('p', {class: 'ayuda'}, c.datos['Qué tiene'] || ''), campo('Cómo va', estado),
+        el('p', {class: 'saldo'}, lempiras(brutoDe(c.lineas)) + (c.pagado ? ' · falta ' + lempiras(saldoDe(c)) : '')), boton('Abrir orden', () => verCuenta(c.id), {class: 'principal', 'aria-label': 'Abrir orden de ' + c.nombre}));
+    })) : el('p', {class: 'vacio'}, 'No hay vehículos en el taller. Recibe el primero.')];
+}
+function recibirVehiculo() {
+  const texto = (placeholder, max = 40) => el('input', {type: 'text', maxlength: max, autocomplete: 'off', placeholder});
+  const vehiculo = texto('Pickup gris, doble cabina');
+  const placa = texto('Inventada', 12);
+  const km = el('input', {type: 'number', min: 0, max: 2000000, step: 1, inputmode: 'numeric', placeholder: 'Opcional'});
+  const tanque = el('select', {}, ['Vacío', '¼', '½', '¾', 'Lleno'].map(x => el('option', {selected: x === '½'}, x)));
+  const falla = texto('Suena al frenar', 120);
+  const deja = texto('Opcional: llanta de repuesto, gata…', 120);
+  const cliente = pedirCliente('Elige el cliente');
+  preguntar('Recibir vehículo', [cliente.caja, campo('Vehículo', vehiculo), el('div', {class: 'pareja'}, campo('Placa', placa), campo('Kilometraje', km), campo('Combustible', tanque)), campo('Qué tiene', falla), campo('Qué deja adentro', deja)],
+    'Recibir', () => negocio.registrar({tipo: 'abrirCuenta', clase: 'orden', nombre: vehiculo.value, cliente: cliente.indice(), datos: {Placa: placa.value, Kilometraje: km.value, Combustible: tanque.value, 'Qué tiene': falla.value, 'Deja adentro': deja.value}}),
+    {listo: () => verCuenta(negocio.estado.abiertas.at(-1).id)});
+}
+function apartar() {
+  const {descuento, total} = cuentaActual();
+  if (descuento) { avisar('Quita el descuento', 'El apartado se guarda a precio normal.', 'ojo'); return; }
+  const cliente = pedirCliente('Elige el cliente');
+  const monto = dinero(null);
+  const pago = formaAnticipo();
+  const plazo = el('select', {}, [15, 30, 60].map(n => el('option', {value: n, selected: n === 30}, n + ' días')));
+  preguntar('Apartar', [el('p', {class: 'ayuda'}, 'La prenda sale de la existencia y queda guardada a nombre del cliente.'), cliente.caja, el('p', {class: 'apagar'}, el('span', {}, 'Total'), el('strong', {}, lempiras(total))),
+    el('div', {class: 'pareja'}, campo('Deja de prima', monto), campo('Con qué paga', pago), campo('Plazo', plazo))], 'Apartar', () => {
+    const prima = leerDinero(monto, 'Escribe cuánto deja de prima.');
+    if (!(prima > 0)) throw Error('Escribe cuánto deja de prima.');
+    if (prima > total) throw Error('La prima no puede pasar de ' + lempiras(total) + '.');
+    const nombres = cuentaActual().lineas.map(l => l.nombre).join(', ').slice(0, 40);
+    negocio.registrar({tipo: 'abrirCuenta', clase: 'apartado', nombre: nombres, cliente: cliente.indice(), lineas: lineasDe(), datos: {'Guardado hasta': diaDe(Date.now(), Number(plazo.value))}});
+    negocio.registrar({tipo: 'anticipo', id: negocio.estado.abiertas.at(-1).id, monto: prima, pago: pago.value});
+    vaciar();
+  }, {listo: () => { location.hash = 'apartados'; verCuenta(negocio.estado.abiertas.at(-1).id); }});
+}
+function apartados() {
+  return [el('p', {class: 'ayuda'}, 'Para apartar: en Vender arma la cuenta y toca «Apartar».'),
+    tabla(['Apartado', 'Cliente', 'Guardado hasta', 'Total', 'Pagado', 'Falta', ''], abiertas('apartado').map(c => [el('span', {class: 'nombre-producto'}, c.nombre, el('small', {}, numeroOrden(c.numero))), c.cliente, corta(c.datos['Guardado hasta']), lempiras(brutoDe(c.lineas)), lempiras(c.pagado), lempiras(saldoDe(c)),
+      boton('Abrir', () => verCuenta(c.id), {'aria-label': 'Abrir apartado de ' + c.cliente})]), 'No hay prendas apartadas.')];
+}
+
+/* ---------- Vencimientos e insumos ---------- */
+const vencidos = () => productos().flatMap(p => p.quitado ? [] : (p.lotes || []).filter(l => l.n && l.vence && l.vence < negocio.hoy));
+function vencimientos() {
+  const lotes = vivos().flatMap(([p, i]) => (p.lotes || []).filter(l => l.n).map(l => ({p, i, l, dias: l.vence ? diasEntre(negocio.hoy, l.vence) : 9999}))).sort((a, b) => a.dias - b.dias);
+  const marca = d => el('span', {class: 'etiqueta' + (d < 0 ? ' grave' : d <= 60 ? ' alerta' : '')}, d < 0 ? 'Venció hace ' + -d + (d === -1 ? ' día' : ' días') : d === 0 ? 'Vence hoy' : d <= 60 ? 'Vence en ' + d + (d === 1 ? ' día' : ' días') : 'Bien');
+  return [el('p', {class: 'ayuda'}, 'Al vender sale primero lo que vence primero. Lo vencido no se puede vender.'),
+    tabla(['Producto', 'Lote', 'Quedan', 'Vence', 'Estado', ''], lotes.map(({p, i, l, dias}) => [p.emoji + ' ' + p.nombre, l.lote, String(l.n), corta(l.vence), marca(dias),
+      dias <= 30 ? boton('Sacar lote', () => {
+        if (dias >= 0 && !confirm('Este lote todavía no vence. ¿Sacarlo de todos modos?')) return;
+        intentar({tipo: 'bajaLote', i, lote: l.lote}, 'Lote ' + l.lote + ' fuera del inventario. La pérdida quedó anotada.');
+      }, {'aria-label': 'Sacar lote ' + l.lote + ' de ' + p.nombre, disabled: negocio.turno.arqueo !== null}) : '']))];
+}
+const deInsumo = x => x.unidad === 'u' ? String(x.n) : x.n >= 1000 ? (x.n / 1000).toLocaleString('en-US', {maximumFractionDigits: 2}) + (x.unidad === 'g' ? ' kg' : ' L') : x.n + ' ' + x.unidad;
+function insumos() {
+  const medida = x => x.unidad === 'u' ? '' : ' ' + x.unidad;
+  return [el('p', {class: 'ayuda'}, 'Cada bebida que vendes descuenta su café, su leche y su vaso.'),
+    tabla(['Insumo', 'Quedan', 'Estado', 'Se compra por', 'Precio', ''], negocio.estado.insumos.map((x, k) => [x.nombre, deInsumo(x), x.n <= x.minimo ? el('span', {class: 'etiqueta alerta'}, 'Pedir') : el('span', {class: 'etiqueta'}, 'Bien'), x.paquete, lempiras(x.precio),
+      boton('Comprar 1', () => intentar({tipo: 'compraInsumo', k, n: 1}, 'Entró 1 ' + x.paquete.toLowerCase() + ' de ' + x.nombre.toLowerCase() + '. Se pagó de la caja.'), {'aria-label': 'Comprar ' + x.paquete + ' de ' + x.nombre, disabled: negocio.turno.arqueo !== null})])),
+    el('h2', {}, 'Recetas'),
+    tabla(['Bebida', 'Lleva', 'Alcanza para'], vivos().filter(([p]) => p.receta).map(([p, i]) => [p.emoji + ' ' + p.nombre, p.receta.map(([k, q]) => { const x = negocio.estado.insumos[k]; return x.unidad === 'u' ? q + ' vaso' : q + medida(x) + ' de ' + x.nombre.toLowerCase().replace(' molido', ''); }).join(' + '), String(negocio.hay(i))]))];
 }
 
 /* ---------- Ventanas, avisos y sonido ---------- */
@@ -287,83 +507,108 @@ function campana() {
 }
 
 /* ---------- Cobro ---------- */
-function cobrar(cotizacion) {
-  const {lineas, descuento, total} = cotizacion || cuentaActual();
+/* Cobra la cuenta en pantalla, una cotización o una cuenta abierta. */
+function cobrar({cotizacion, cuenta} = {}) {
+  const {lineas, descuento, total} = cuenta ? {lineas: cuenta.lineas, descuento: 0, total: brutoDe(cuenta.lineas)} : cotizacion || cuentaActual();
   if (!total) return;
+  const anticipo = cuenta?.pagado || 0;
   let pago = 'efectivo';
+  let porcentaje = 0;
+  const propina = () => pago === 'fiado' ? 0 : Math.round(total * porcentaje / 100);
+  const aPagar = () => total - anticipo + propina();
   const recibido = el('input', {type: 'number', min: 0, step: '0.01', max: 9999999, inputmode: 'decimal', id: 'recibido', placeholder: '0.00'});
   const referencia = el('input', {type: 'text', maxlength: 30, autocomplete: 'off', placeholder: 'Opcional, inventada'});
   const parte = dinero(null, {id: 'parte'});
   const resto = el('select', {}, el('option', {value: 'tarjeta'}, 'Tarjeta'), el('option', {value: 'transferencia'}, 'Transferencia'));
   const cliente = pedirCliente();
-  if (cotizacion && cotizacion.clienteI !== null) cliente.llenar(String(cotizacion.clienteI));
+  const suyo = cuenta ? cuenta.clienteI : cotizacion ? cotizacion.clienteI : null;
+  if (suyo !== null) cliente.llenar(String(suyo));
   const estado = el('p', {class: 'estado', 'aria-live': 'polite'});
   const extra = el('div', {class: 'extra'});
+  const grande = el('strong', {});
+  const resumen = el('ul', {});
+  const totalResumen = el('strong', {});
   const confirmar = boton('', () => {
-    const evento = {tipo: 'venta', pago, cliente: cliente.indice(), recibido: centavos(recibido), referencia: referencia.value, efectivo: centavos(parte), resto: resto.value,
-      ...(cotizacion ? {cotizacion: cotizacion.numero} : {lineas: lineas.map(l => [l.i, l.n]), descuento})};
+    const antes = new Set(vivos().filter(([, i]) => hayPoco(i)).map(x => x[1]));
+    const insumosAntes = negocio.estado.insumos.map(x => x.n <= x.minimo);
+    const evento = {tipo: 'venta', pago, cliente: cliente.indice(), recibido: aPagar() ? centavos(recibido) : 0, referencia: referencia.value, efectivo: centavos(parte), resto: resto.value, propina: propina(),
+      ...(cuenta ? {cuenta: cuenta.id} : cotizacion ? {cotizacion: cotizacion.numero} : {lineas: lineas.map(l => [l.i, l.n, l.v]), descuento})};
     try { negocio.registrar(evento); }
     catch (e) { estado.textContent = e.message; estado.classList.add('falta-dato'); return; }
-    if (!cotizacion) vaciar();
+    if (!cotizacion && !cuenta) vaciar();
     mensaje = null;
     d.close();
     pintar();
-    const venta = negocio.turno.movimientos.at(-1).venta;
+    const venta = negocio.estado.ventas.at(-1);
     avisar('¡Venta completada!', numeroFactura(venta.numero) + ' · ' + lempiras(venta.total));
-    lineas.forEach(({i, nombre}) => {
-      if (negocio.estado.existencias[i] <= MINIMO) avisar('Hay que pedir', nombre + ': quedan ' + negocio.estado.existencias[i], 'ojo');
-    });
+    /* Solo avisa lo que se acaba de poner en poco, para no repetir lo mismo en cada venta. */
+    vivos().filter(([p, i]) => !p.receta && hayPoco(i) && !antes.has(i)).forEach(([p, i]) => avisar('Hay que pedir', p.nombre + ': quedan ' + cantidad(negocio.hay(i), p.unidad), 'ojo'));
+    negocio.estado.insumos.forEach((x, k) => { if (x.n <= x.minimo && !insumosAntes[k]) avisar('Hay que pedir', x.nombre + ': quedan ' + deInsumo(x), 'ojo'); });
     factura(venta);
   }, {class: 'principal grande'});
   const validar = () => {
+    const monto = aPagar();
     let falta = '';
-    if (pago === 'efectivo') {
+    if (!monto) estado.textContent = 'Ya está pagado. Solo falta entregar.';
+    else if (pago === 'efectivo') {
       const r = centavos(recibido);
       if (Number.isNaN(r)) falta = 'Escribe o toca con cuánto paga';
-      else if (r < total) falta = 'Faltan ' + lempiras(total - r);
-      estado.textContent = falta || 'Cambio ' + lempiras(r - total);
+      else if (r < monto) falta = 'Faltan ' + lempiras(monto - r);
+      estado.textContent = falta || 'Cambio ' + lempiras(r - monto);
     } else if (pago === 'mixto') {
       const r = centavos(parte);
       if (!(r > 0)) falta = 'Escribe cuánto da en efectivo';
-      else if (r >= total) falta = 'Tiene que ser menos de ' + lempiras(total);
-      estado.textContent = falta || 'Quedan ' + lempiras(total - r) + (resto.value === 'tarjeta' ? ' para cobrar con tarjeta' : ' por transferencia');
+      else if (r >= monto) falta = 'Tiene que ser menos de ' + lempiras(monto);
+      estado.textContent = falta || 'Quedan ' + lempiras(monto - r) + (resto.value === 'tarjeta' ? ' para cobrar con tarjeta' : ' por transferencia');
     } else if (pago === 'fiado') {
       if (cliente.indice() === null) falta = 'Elige a quién le fías';
-      estado.textContent = falta || 'Queda debiendo ' + lempiras(total);
+      estado.textContent = falta || 'Queda debiendo ' + lempiras(monto);
     } else estado.textContent = pago === 'tarjeta' ? 'Cobra en el datáfono y confirma' : 'Verifica la transferencia y confirma';
     estado.classList.toggle('falta-dato', Boolean(falta));
     confirmar.disabled = Boolean(falta);
-    confirmar.textContent = (pago === 'fiado' ? 'Anotar al fiado ' : 'Cobrar ') + lempiras(total);
+    confirmar.textContent = !monto ? 'Entregar' : (pago === 'fiado' ? 'Anotar al fiado ' : 'Cobrar ') + lempiras(monto);
+    grande.textContent = totalResumen.textContent = lempiras(monto);
+    resumen.replaceChildren(...lineas.map(l => el('li', {}, el('span', {}, renglon(l)), el('strong', {}, lempiras(importe(l.precio, l.n, l.unidad))))),
+      ...[['Descuento', -descuento], ['Ya pagó', -anticipo], ['Propina', propina()]].filter(x => x[1]).map(([k, v]) => el('li', {}, el('span', {}, k), el('strong', {}, lempiras(v)))));
   };
-  const rapidos = () => el('div', {class: 'rapidos'}, [...new Set([total, Math.ceil(total / 10000) * 10000, 50000, 100000])].filter(v => v >= total).slice(0, 4).map((v, i) =>
-    boton(i === 0 ? 'Exacto' : lempiras(v).replace('.00', ''), () => { recibido.value = (v / 100).toFixed(2); validar(); })));
-  const elegirPago = v => {
+  const rapidos = () => { const m = aPagar(); return el('div', {class: 'rapidos'}, [...new Set([m, Math.ceil(m / 10000) * 10000, 50000, 100000])].filter(v => v >= m).slice(0, 4).map((v, i) =>
+    boton(i === 0 ? 'Exacto' : lempiras(v).replace('.00', ''), () => { recibido.value = (v / 100).toFixed(2); validar(); }))); };
+  const elegirPago = (v, enfocar) => {
     pago = v;
     metodos.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
-    extra.replaceChildren(...(v === 'efectivo' ? [campo('Monto recibido', recibido), rapidos()] : v === 'transferencia' || v === 'tarjeta' ? [campo('Referencia', referencia)] : v === 'mixto' ? [el('div', {class: 'pareja'}, campo('Parte en efectivo', parte), campo('El resto con', resto))] : []));
+    if (zonaPropina) zonaPropina.hidden = v === 'fiado';
+    const nada = !aPagar();
+    metodos.hidden = nada;
+    extra.replaceChildren(...(nada ? [] : v === 'efectivo' ? [campo('Monto recibido', recibido), rapidos()] : v === 'transferencia' || v === 'tarjeta' ? [campo('Referencia', referencia)] : v === 'mixto' ? [el('div', {class: 'pareja'}, campo('Parte en efectivo', parte), campo('El resto con', resto))] : []));
     validar();
+    if (enfocar && conRaton) ({efectivo: recibido, mixto: parte, fiado: cliente.quien}[v])?.focus();
   };
+  const zonaPropina = negocio.rubro.propina ? el('div', {class: 'propina', role: 'group', 'aria-label': 'Propina'}, el('span', {}, 'Propina'), [[0, 'Sin'], [5, '5 %'], [10, '10 %'], [15, '15 %']].map(([n, t]) => boton(t, e => {
+    porcentaje = n;
+    recibido.value = '';
+    zonaPropina.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+    elegirPago(pago);
+  }, {'aria-pressed': String(n === 0)}))) : null;
   const metodos = el('div', {class: 'metodos', role: 'group', 'aria-label': 'Forma de pago'},
     [['efectivo', '💵', 'Efectivo'], ['tarjeta', '💳', 'Tarjeta'], ['transferencia', '🏦', 'Transfer.'], ['mixto', '🔀', 'Mixto'], ['fiado', '📒', 'Fiado']].map(([v, icono, t]) => {
-      const b = boton([el('i', {'aria-hidden': 'true'}, icono), t], () => elegirPago(v));
+      const b = boton([el('i', {'aria-hidden': 'true'}, icono), t], () => elegirPago(v, true));
       b.dataset.v = v;
       return b;
     }));
   recibido.addEventListener('input', validar);
+  recibido.addEventListener('keydown', e => { if (e.key === 'Enter' && !confirmar.disabled) { e.preventDefault(); confirmar.click(); } });
   parte.addEventListener('input', validar);
   resto.addEventListener('change', validar);
   cliente.quien.addEventListener('change', validar);
-  const d = ventana('Cobrar',
+  const d = ventana('Cobrar' + (cuenta ? ' · ' + cuenta.nombre : ''),
     el('div', {class: 'cobro'},
       el('div', {},
-        el('p', {class: 'apagar'}, el('span', {}, 'Total a pagar'), el('strong', {}, lempiras(total))),
-        metodos, cliente.caja, extra, estado),
-      el('div', {class: 'resumen-venta'}, el('h3', {}, 'Resumen'),
-        el('ul', {}, lineas.map(l => el('li', {}, el('span', {}, l.n + ' × ' + l.nombre), el('strong', {}, lempiras(l.precio * l.n)))),
-          descuento ? el('li', {}, el('span', {}, 'Descuento'), el('strong', {}, lempiras(-descuento))) : null),
-        el('p', {class: 'total'}, el('span', {}, 'Total'), el('strong', {}, lempiras(total))))),
+        el('p', {class: 'apagar'}, el('span', {}, 'Total a pagar'), grande),
+        zonaPropina, metodos, cliente.caja, extra, estado),
+      el('div', {class: 'resumen-venta'}, el('h3', {}, 'Resumen'), resumen,
+        el('p', {class: 'total'}, el('span', {}, 'Total'), totalResumen))),
     el('footer', {}, boton('Cancelar', () => d.close()), confirmar));
-  elegirPago('efectivo');
+  elegirPago('efectivo', true);
 }
 
 /* ---------- Factura de práctica ---------- */
@@ -378,19 +623,24 @@ function papel(sello, datos, doc, sumas, despedida) {
     el('dl', {}, datos[0], fila('Fecha', new Date(doc.hora).toLocaleString('es-HN', {dateStyle: 'medium', timeStyle: 'short'})), datos.slice(1)),
     el('table', {},
       el('thead', {}, el('tr', {}, ['Cant.', 'Descripción', 'Precio', 'Importe'].map(t => el('th', {scope: 'col'}, t)))),
-      el('tbody', {}, doc.lineas.map(l => el('tr', {}, el('td', {}, String(l.n)), el('td', {}, l.nombre + (l.isv ? '' : ' (E)')), el('td', {}, (l.precio / 100).toFixed(2)), el('td', {}, (l.precio * l.n / 100).toFixed(2)))))),
+      el('tbody', {}, doc.lineas.map(l => el('tr', {}, el('td', {}, cantidad(l.n, l.unidad)), el('td', {}, l.nombre + (l.isv ? '' : ' (E)') + (l.lotes?.length ? ' · lote ' + l.lotes.map(x => x[0]).join(', ') : '')), el('td', {}, (l.precio / 100).toFixed(2)), el('td', {}, (importe(l.precio, l.n, l.unidad) / 100).toFixed(2)))))),
     el('dl', {class: 'sumas'}, d.descuento ? [fila('Subtotal', lempiras(d.subtotal)), fila('Descuento', lempiras(-d.descuento))] : null,
       fila('Importe exento', lempiras(d.exento)), fila('Importe gravado 15 %', lempiras(d.gravado)), fila('ISV 15 %', lempiras(d.isv)),
       fila('TOTAL', lempiras(d.total), 'gran'), sumas.filter(Boolean)),
     el('p', {class: 'centrado'}, '(E) exento · Los precios incluyen ISV'),
     el('p', {class: 'centrado'}, despedida));
 }
-const pagado = v => v.pago === 'fiado' ? [fila('Saldo al fiado', lempiras(v.total))]
-  : v.pago === 'mixto' ? [fila('En efectivo', lempiras(v.efectivo)), fila('Con ' + v.resto, lempiras(v.total - v.efectivo))]
-  : [fila('Recibido', lempiras(v.recibido)), v.pago === 'efectivo' && fila('Cambio', lempiras(v.recibido - v.total))];
+const pagado = v => [v.anticipo && fila('Ya había pagado', lempiras(v.anticipo)), v.propina && fila('Propina para el personal', lempiras(v.propina)),
+  ...(v.pago === 'fiado' ? [fila('Saldo al fiado', lempiras(v.total - v.anticipo))]
+    : !v.aPagar ? []
+    : v.pago === 'mixto' ? [fila('En efectivo', lempiras(v.parte)), fila('Con ' + v.resto, lempiras(v.aPagar - v.parte))]
+    : [fila('Recibido', lempiras(v.recibido)), v.pago === 'efectivo' && fila('Cambio', lempiras(v.recibido - v.aPagar))])];
 const hoja = v => papel('FACTURA DE PRÁCTICA · SIN VALIDEZ FISCAL',
-  [fila('Factura N.º', numeroFactura(v.numero)), fila('Atendió', 'Invitado demo'), fila('Cliente', v.cliente), fila('Pago', PAGOS[v.pago] + (v.referencia ? ' · Ref. ' + v.referencia : ''))], v,
+  [fila('Factura N.º', numeroFactura(v.numero)), fila('Atendió', 'Invitado demo'), fila('Cliente', v.cliente), v.origen ? fila('Cuenta', v.origen) : null, fila('Pago', PAGOS[v.pago] + (v.referencia ? ' · Ref. ' + v.referencia : ''))].filter(Boolean), v,
   [...pagado(v), v.devuelto && fila('Ya devuelto', lempiras(v.devuelto))], '¡Gracias por su compra!');
+const hojaCuenta = c => papel({mesa: 'CUENTA · NO ES FACTURA', orden: 'HOJA DE RECEPCIÓN · NO ES FACTURA', apartado: 'COMPROBANTE DE APARTADO · NO ES FACTURA'}[c.clase],
+  [fila(c.numero ? 'Número' : 'Mesa', c.numero ? numeroOrden(c.numero) : c.nombre), c.numero ? fila(c.clase === 'orden' ? 'Vehículo' : 'Apartado', c.nombre) : null, fila('Cliente', c.cliente), ...Object.entries(c.datos).filter(x => x[1]).map(([k, v]) => fila(k, /^\d{4}-/.test(v) ? corta(v) : v))].filter(Boolean),
+  {...c, descuento: 0}, c.pagado ? [fila('Ya pagó', lempiras(c.pagado)), fila('Falta', lempiras(saldoDe(c)))] : [], c.clase === 'mesa' ? 'La propina es voluntaria.' : 'Guarda esta hoja para retirar.');
 const hojaNota = n => papel('NOTA DE CRÉDITO DE PRÁCTICA · SIN VALIDEZ FISCAL',
   [fila('Nota N.º', numeroNota(n.numero)), fila('Por la factura', numeroFactura(n.factura)), fila('Cliente', n.cliente), fila('Producto', n.danado ? 'Dañado: no vuelve al inventario' : 'Vuelve al inventario')], n,
   [n.efectivo && fila('Devuelto en efectivo', lempiras(n.efectivo)), n.otros && fila('Devuelto por tarjeta o banco', lempiras(n.otros)), n.deuda && fila('Rebajado del fiado', lempiras(n.deuda))], 'Guarda esta nota con la factura.');
@@ -409,9 +659,9 @@ const verNota = n => documento('Nota ' + numeroNota(n.numero), () => hojaNota(n)
 const verCotizacion = c => documento('Cotización ' + numeroCotizacion(c.numero), () => hojaCotizacion(c),
   c.factura ? ['Listo', () => {}] : ['Vender', () => venderCotizacion(c), {disabled: negocio.turno.arqueo !== null}]);
 function venderCotizacion(c) {
-  const corto = c.lineas.find(l => l.n > negocio.estado.existencias[l.i]);
-  if (corto) avisar('No alcanza', 'Solo quedan ' + negocio.estado.existencias[corto.i] + ' de ' + corto.nombre + '. Compra más para vender esta cotización.', 'ojo');
-  else cobrar(c);
+  const corto = c.lineas.find(l => l.n > negocio.hay(l.i, l.v));
+  if (corto) avisar('No alcanza', 'Solo quedan ' + cantidad(negocio.hay(corto.i, corto.v), corto.unidad) + ' de ' + corto.nombre + '. Compra más para vender esta cotización.', 'ojo');
+  else cobrar({cotizacion: c});
 }
 
 /* ---------- Ventas y devoluciones ---------- */
@@ -446,8 +696,8 @@ function devolver(v) {
     const max = l.n - v.devueltas[k];
     if (!max) return null;
     const n = el('b', {}, '0');
-    const mover = x => { cuantos[k] = Math.max(0, Math.min(max, cuantos[k] + x)); n.textContent = cuantos[k]; mostrar(); };
-    return el('li', {}, el('span', {}, l.nombre, el('small', {}, 'Se llevó ' + l.n + (v.devueltas[k] ? ' · ya devolvió ' + v.devueltas[k] : ''))),
+    const mover = x => { cuantos[k] = Math.max(0, Math.min(max, cuantos[k] + x * (l.unidad ? max : 1))); n.textContent = cantidad(cuantos[k], l.unidad); mostrar(); };
+    return el('li', {}, el('span', {}, l.nombre, el('small', {}, 'Se llevó ' + cantidad(l.n, l.unidad) + (v.devueltas[k] ? ' · ya devolvió ' + cantidad(v.devueltas[k], l.unidad) : ''))),
       el('span', {class: 'paso'}, boton('−', () => mover(-1), {'aria-label': 'Devolver uno menos de ' + l.nombre}), n, boton('+', () => mover(1), {'aria-label': 'Devolver uno más de ' + l.nombre})));
   }));
   mostrar();
@@ -471,7 +721,7 @@ function restante() {
 }
 const cronometro = ms => String(Math.floor(ms / 60000)).padStart(2, '0') + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
 function reiniciarDemo(titulo, texto) {
-  try { negocio.reiniciar(); inicioDemo(true); vaciar(); busqueda = ''; categoria = 'Todos'; mensaje = null; }
+  try { negocio.reiniciar(); inicioDemo(true); vaciar(); destino = null; busqueda = ''; categoria = 'Todos'; mensaje = null; }
   catch (e) { avisar('No se pudo reiniciar', e.message, 'mal'); return; }
   document.querySelectorAll('dialog').forEach(x => x.close());
   pintar();
@@ -482,22 +732,28 @@ function tic() {
   if (!ms) return reiniciarDemo('Se cumplió la hora', 'La demo se borró y empezó de nuevo.');
   const marca = document.getElementById('cuenta-atras');
   if (marca) marca.textContent = cronometro(ms);
+  document.querySelectorAll('[data-desde]').forEach(x => { x.textContent = hace(Number(x.dataset.desde)); });
 }
 
 /* ---------- Inventario ---------- */
 const EMOJIS = ['📦', '☕', '🥤', '🍞', '🍗', '🍎', '🥛', '🧂', '🍬', '🧼', '💊', '🩹', '🔩', '🔧', '🎨', '💡', '🔋', '🛞', '👕', '👗', '👟', '👜', '📱', '✂️', '🧸', '📚'];
 function editarProducto(i) {
   const p = productos()[i];
+  const {apartados: conTallas, conLotes, propio} = negocio.rubro;
   const texto = (valor, extra) => el('input', {type: 'text', autocomplete: 'off', value: valor ?? null, ...extra});
-  const nombre = texto(p?.[0], {maxlength: 60, placeholder: 'Ej.: Café molido 1 lb'});
-  const precio = dinero(p?.[1]);
-  const costo = dinero(p?.[2]);
-  const hay = el('input', {type: 'number', min: 0, max: 9999, step: 1, inputmode: 'numeric', value: 10});
-  const categorias = [...new Set(productos().filter(x => !x[8]).map(x => x[5]))];
-  const cat = texto(p?.[5] ?? categorias[0], {maxlength: 24, list: 'categorias'});
-  const isv = el('select', {}, el('option', {value: '15'}, 'Paga ISV 15 %'), el('option', {value: '', selected: Boolean(p) && !p[6]}, 'Exento'));
-  const codigo = texto(p?.[7], {maxlength: 30, placeholder: 'Pasa el lector o escríbelo', onkeydown: e => { if (e.key === 'Enter') e.preventDefault(); }});
-  let emoji = p?.[4] || '📦';
+  const nombre = texto(p?.nombre, {maxlength: 60, placeholder: 'Ej.: Café molido 1 lb'});
+  const precio = dinero(p?.precio);
+  const costo = dinero(p?.costo);
+  const hay = el('input', {type: 'number', min: 0, max: 999, step: 'any', inputmode: 'decimal', value: 10});
+  const categorias = [...new Set(vivos().map(([x]) => x.categoria))];
+  const cat = texto(p?.categoria ?? categorias[0], {maxlength: 24, list: 'categorias'});
+  const isv = el('select', {}, el('option', {value: '15'}, 'Paga ISV 15 %'), el('option', {value: '', selected: Boolean(p) && !p.isv}, 'Exento'));
+  const codigo = texto(p?.codigo, {maxlength: 30, placeholder: 'Pasa el lector o escríbelo', onkeydown: e => { if (e.key === 'Enter') e.preventDefault(); }});
+  const unidad = el('select', {}, [['', 'Por unidad'], ['lb', 'Por libra'], ['m', 'Por metro']].map(([v, t]) => el('option', {value: v}, t)));
+  const tallas = texto(null, {maxlength: 120, placeholder: 'Opcional: S, M, L'});
+  const lote = texto(null, {maxlength: 20, placeholder: 'Está en la caja'});
+  const vence = el('input', {type: 'date', min: negocio.hoy});
+  let emoji = p?.emoji || '📦';
   const dibujos = el('div', {class: 'dibujos', role: 'group', 'aria-label': 'Dibujo'}, [...new Set([emoji, ...EMOJIS])].map(x =>
     boton(x, e => { emoji = x; dibujos.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget))); }, {'aria-pressed': String(x === emoji), 'aria-label': 'Dibujo ' + x})));
   const gana = el('p', {class: 'cambio', 'aria-live': 'polite'});
@@ -510,30 +766,47 @@ function editarProducto(i) {
   costo.addEventListener('input', calcular);
   calcular();
   preguntar(p ? 'Editar producto' : 'Producto nuevo', [campo('Nombre', nombre), el('div', {class: 'pareja'}, campo('Precio con ISV', precio), campo('Te cuesta', costo)), gana,
-    el('div', {class: 'pareja'}, p ? null : campo('Cuántos tienes', hay), campo('Categoría', cat), campo('Impuesto', isv)), campo('Código de barras', codigo), dibujos,
+    p ? null : el('div', {class: 'pareja'}, propio[0] === 'medida' ? campo('Cómo se vende', unidad) : null, conTallas ? campo('Tallas o colores', tallas) : null, campo(conTallas ? 'Cuántos de cada uno' : 'Cuántos tienes', hay), conLotes ? [campo('Lote', lote), campo('Vence', vence)] : null),
+    el('div', {class: 'pareja'}, campo('Categoría', cat), campo('Impuesto', isv)), campo('Código de barras', codigo), dibujos,
     el('datalist', {id: 'categorias'}, categorias.map(c => el('option', {value: c})))],
   p ? 'Guardar' : 'Agregar producto', () => {
+    const n = hay.value === '' ? NaN : hay.valueAsNumber;
+    if (!p && !unidad.value && !Number.isInteger(n)) throw Error('Escribe cuántos tienes, sin decimales.');
     negocio.registrar({tipo: 'producto', i, nombre: nombre.value, precio: leerDinero(precio, 'Escribe el precio de venta.'), costo: leerDinero(costo, 'Escribe cuánto te cuesta.'),
-      existencia: hay.value === '' ? null : hay.valueAsNumber, categoria: cat.value, isv: Boolean(isv.value), codigo: codigo.value, emoji});
+      existencia: unidad.value ? Math.round(n * 100) : n, categoria: cat.value, isv: Boolean(isv.value), codigo: codigo.value, emoji, unidad: unidad.value, tallas: tallas.value.split(',').filter(x => x.trim()), lote: lote.value, vence: vence.value});
     categoria = 'Todos';
     mensaje = {texto: p ? 'Producto actualizado.' : 'Producto agregado. Ya lo puedes vender.', error: false};
   }, p ? {otro: ['Quitar', () => {
-    if (!confirm('¿Quitar ' + p[0] + '? Las ventas que ya hiciste no cambian.')) return false;
-    try { negocio.registrar({tipo: 'quitar', i}); carrito.delete(i); categoria = 'Todos'; mensaje = {texto: p[0] + ' ya no aparece.', error: false}; }
-    catch (e) { mensaje = {texto: e.message, error: true}; }
+    if (!confirm('¿Quitar ' + p.nombre + '? Las ventas que ya hiciste no cambian.')) return false;
+    try {
+      negocio.registrar({tipo: 'quitar', i});
+      for (const k of [...carrito.keys()]) if (partir(k)[0] === i) carrito.delete(k);
+      categoria = 'Todos';
+      mensaje = {texto: p.nombre + ' ya no aparece.', error: false};
+    } catch (e) { mensaje = {texto: e.message, error: true}; }
   }]} : {});
   if (!p) nombre.focus();
 }
+function darDeBaja(i) {
+  const p = productos()[i];
+  if (!p.tallas && !p.unidad) { intentar({tipo: 'merma', lineas: [[i, 1]]}, 'Merma registrada: 1 ' + p.nombre + '.'); return; }
+  const talla = p.tallas ? opciones(p.tallas.map(t => t.nombre + ' — quedan ' + t.n)) : null;
+  const n = el('input', {type: 'number', min: 0, step: 'any', inputmode: 'decimal', value: 1});
+  preguntar('Dar de baja ' + p.nombre, [talla ? campo('Cuál', talla) : null, campo(p.unidad ? (p.unidad === 'm' ? 'Cuántos ' : 'Cuántas ') + UNIDADES[p.unidad] + 's' : 'Cuántos', n)].filter(Boolean), 'Dar de baja', () => {
+    negocio.registrar({tipo: 'merma', lineas: [[i, Math.round(n.valueAsNumber * (p.unidad ? 100 : 1)), talla ? Number(talla.value) : null]]});
+    mensaje = {texto: 'Merma registrada: ' + p.nombre + '.', error: false};
+  });
+}
 function inventario() {
-  const filas = productos().map(([nombre, precio, costo, , emoji, , , codigo, quitado], i) => {
-    if (quitado) return null;
-    const n = negocio.estado.existencias[i];
-    return [el('span', {class: 'nombre-producto'}, emoji + ' ' + nombre, el('small', {}, codigo ? 'Código ' + codigo : 'Sin código')), String(n), n <= MINIMO ? el('span', {class: 'etiqueta alerta'}, 'Pedir') : el('span', {class: 'etiqueta'}, 'Bien'),
-      lempiras(costo), lempiras(precio),
-      el('span', {class: 'botones'}, boton('Editar', () => editarProducto(i), {'aria-label': 'Editar ' + nombre}),
-        boton('Dar de baja 1', () => intentar({tipo: 'merma', lineas: [[i, 1]]}, 'Merma registrada: 1 ' + nombre + '.'),
-          {disabled: !n || negocio.turno.arqueo !== null, 'aria-label': 'Dar de baja 1 ' + nombre + ' por daño o vencimiento'}))];
-  }).filter(Boolean);
+  const filas = vivos().map(([p, i]) => {
+    const n = negocio.hay(i);
+    const detalle = p.tallas ? p.tallas.map(t => t.nombre + ': ' + t.n).join(' · ') : p.receta ? 'Se prepara con insumos' : p.codigo ? 'Código ' + p.codigo : 'Sin código';
+    return [el('span', {class: 'nombre-producto'}, p.emoji + ' ' + p.nombre, el('small', {}, detalle)), p.receta ? 'Para ' + n : cantidad(n, p.unidad), hayPoco(i) ? el('span', {class: 'etiqueta alerta'}, 'Pedir') : el('span', {class: 'etiqueta'}, 'Bien'),
+      lempiras(p.costo), lempiras(p.precio) + (p.unidad ? ' / ' + p.unidad : ''),
+      el('span', {class: 'botones'}, boton('Editar', () => editarProducto(i), {'aria-label': 'Editar ' + p.nombre}),
+        p.receta ? null : boton(p.tallas || p.unidad ? 'Dar de baja' : 'Dar de baja 1', () => darDeBaja(i),
+          {disabled: !n || negocio.turno.arqueo !== null, 'aria-label': 'Dar de baja ' + p.nombre + ' por daño o vencimiento'}))];
+  });
   return [el('div', {class: 'cabeza'}, el('p', {class: 'ayuda'}, '«Pedir» aparece cuando quedan ' + MINIMO + ' o menos. «Dar de baja» es para producto dañado o vencido.'),
     boton('+ Producto nuevo', () => editarProducto(), {class: 'principal', id: 'producto-nuevo'})),
     tabla(['Producto', 'Quedan', 'Estado', 'Costo', 'Precio', ''], filas)];
@@ -542,17 +815,37 @@ function inventario() {
 /* ---------- Compras ---------- */
 function compras() {
   const prov = opciones(negocio.estado.proveedores);
-  const prod = el('select', {}, productos().map(([n, , c, , , , , , quitado], i) => quitado ? null : el('option', {value: i}, n + ' — quedan ' + negocio.estado.existencias[i] + ' · costo ' + lempiras(c))));
+  const prod = el('select', {}, vivos().filter(([p]) => !p.receta).map(([p, i]) => el('option', {value: i}, p.nombre + ' — quedan ' + cantidad(negocio.hay(i), p.unidad) + ' · costo ' + lempiras(p.costo))));
   const cant = el('input', {type: 'number', min: 1, max: 999, step: 1, value: 6, required: true, inputmode: 'numeric'});
   const total = el('output', {class: 'cambio', 'aria-live': 'polite'});
-  const calcular = () => { total.textContent = cant.validity.valid ? 'Vas a pagar ' + lempiras(productos()[prod.value][2] * cant.valueAsNumber) : 'Cantidad de 1 a 999.'; };
-  cant.addEventListener('input', calcular); prod.addEventListener('change', calcular); calcular();
-  const form = el('form', {class: 'tarjeta formulario', onsubmit: e => {
+  const extras = el('div', {});
+  let talla, forma, lote, vence;
+  const elegido = () => productos()[prod.value];
+  const piezas = () => cant.valueAsNumber * (forma?.value ? elegido().caja.trae : elegido().unidad ? 100 : 1);
+  const calcular = () => {
+    const p = elegido();
+    total.textContent = !cant.validity.valid ? 'Cantidad de 1 a 999.' : 'Vas a pagar ' + lempiras(importe(p.costo, piezas(), p.unidad)) + (forma?.value ? ' · entran ' + cantidad(piezas(), p.unidad) : '');
+  };
+  const armar = () => {
+    const p = elegido();
+    talla = p.tallas ? opciones(p.tallas.map(t => t.nombre + ' — quedan ' + t.n)) : null;
+    forma = p.caja ? el('select', {onchange: calcular}, el('option', {value: '1'}, p.caja.nombre), el('option', {value: ''}, p.unidad ? 'Por ' + UNIDADES[p.unidad] : 'Por unidad')) : null;
+    lote = p.lotes ? el('input', {type: 'text', maxlength: 20, required: true, autocomplete: 'off', placeholder: 'Está impreso en la caja'}) : null;
+    vence = p.lotes ? el('input', {type: 'date', min: negocio.hoy, required: true}) : null;
+    cant.value = p.caja ? 1 : 6;
+    extras.replaceChildren(...[talla && campo('Talla o color', talla), forma && campo('Cómo la compras', forma), lote && el('div', {class: 'pareja'}, campo('Lote', lote), campo('Vence', vence))].filter(Boolean));
+    calcular();
+  };
+  cant.addEventListener('input', calcular);
+  prod.addEventListener('change', armar);
+  armar();
+  return el('div', {class: 'dos'}, el('form', {class: 'tarjeta formulario', onsubmit: e => {
     e.preventDefault();
-    intentar({tipo: 'compra', proveedor: Number(prov.value), lineas: [[Number(prod.value), cant.valueAsNumber]]}, 'Compra registrada. Subió la existencia y bajó el efectivo.');
-  }}, el('h2', {}, 'Comprar mercadería de contado'), campo('Proveedor', prov), campo('Producto', prod), campo('Cantidad', cant), total,
-    el('button', {type: 'submit', class: 'principal', disabled: negocio.turno.arqueo !== null}, 'Registrar compra'));
-  return form;
+    intentar({tipo: 'compra', proveedor: Number(prov.value), lineas: [[Number(prod.value), piezas(), talla ? Number(talla.value) : null]], lote: lote?.value, vence: vence?.value}, 'Compra registrada. Subió la existencia y bajó el efectivo.');
+  }}, el('h2', {}, 'Comprar mercadería de contado'), campo('Proveedor', prov), campo('Producto', prod), extras, campo('Cantidad', cant), total,
+    el('button', {type: 'submit', class: 'principal', disabled: negocio.turno.arqueo !== null}, 'Registrar compra'),
+    negocio.estado.insumos.length ? el('p', {class: 'ayuda'}, 'El café, la leche y los vasos se compran en ', el('a', {href: '#insumos'}, 'Insumos'), '.') : null),
+    el('section', {}, el('h2', {}, 'Compras del turno · ' + lempiras(negocio.turno.compras)), tabla(['Hora', 'Detalle', 'Pagado'], [...negocio.turno.movimientos].reverse().filter(m => m.tipo === 'Compra').map(m => [fecha(m.hora), m.detalle, lempiras(m.total)]), 'Lo que compres sale del efectivo de la caja.')));
 }
 
 /* ---------- Gastos ---------- */
@@ -591,9 +884,9 @@ function fiado() {
 /* ---------- Caja ---------- */
 function caja() {
   const t = negocio.turno;
-  const cuadre = el('dl', {class: 'cuadre'}, [['Con lo que abriste', t.fondo], ['+ Ventas en efectivo', t.contado], ['+ Abonos de fiado', t.abonos], ['− Compras pagadas', t.compras], ...(t.gastosCaja ? [['− Gastos de la caja', t.gastosCaja]] : []), ...(t.devueltoCaja ? [['− Devoluciones en efectivo', t.devueltoCaja]] : []),
-    ['= Debe haber en la gaveta', t.efectivo], ['Aparte: tarjeta y transferencia', t.otros - t.devueltoOtros]]
-    .map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, lempiras(v)))));
+  const cuadre = el('dl', {class: 'cuadre gaveta'}, [['Con lo que abriste', t.fondo], ['+ Ventas en efectivo', t.contado], ['+ Abonos de fiado', t.abonos], ...(t.anticipos ? [['+ Anticipos y primas', t.anticipos]] : []), ...(t.propinasCaja ? [['+ Propinas en efectivo', t.propinasCaja]] : []), ['− Compras pagadas', t.compras], ...(t.gastosCaja ? [['− Gastos de la caja', t.gastosCaja]] : []), ...(t.devueltoCaja ? [['− Devoluciones en efectivo', t.devueltoCaja]] : []), ...(t.anticiposDevueltos ? [['− Anticipos devueltos', t.anticiposDevueltos]] : []),
+    ['= Debe haber en la gaveta', t.efectivo], ['Aparte: tarjeta y transferencia', t.otros + t.anticiposOtros + t.propinas - t.propinasCaja - t.devueltoOtros]]
+    .map(([k, v]) => el('div', {class: k[0] === '=' ? 'suma' : null}, el('dt', {}, k), el('dd', {}, lempiras(v)))));
   const monto = el('input', {type: 'number', min: 0, step: '0.01', max: 999999, required: true, inputmode: 'decimal'});
   const dif = el('output', {class: 'cambio', 'aria-live': 'polite'});
   const cerrado = t.arqueo !== null;
@@ -616,12 +909,12 @@ function caja() {
 /* ---------- Resumen ---------- */
 function resumen() {
   const t = negocio.turno;
-  const ventas = t.contado + t.fiado + t.otros - t.devoluciones;
+  const ventas = t.contado + t.fiado + t.otros + t.anticiposUsados - t.devoluciones;
   const pendiente = negocio.estado.clientes.reduce((s, c) => s + c.saldo, 0);
-  const pedir = productos().map((p, i) => [p[0], negocio.estado.existencias[i], p[8]]).filter(p => !p[2] && p[1] <= MINIMO);
+  const pedir = [...vivos().filter(([p, i]) => !p.receta && hayPoco(i)).map(([p, i]) => [p.nombre, cantidad(negocio.hay(i), p.unidad)]), ...negocio.estado.insumos.filter(x => x.n <= x.minimo).map(x => [x.nombre, deInsumo(x)])];
   return [el('div', {class: 'datos'}, dato('Vendido en este turno', lempiras(ventas), t.ventas + (t.ventas === 1 ? ' venta' : ' ventas') + (t.devoluciones ? ' · ya restado ' + lempiras(t.devoluciones) + ' devuelto' : '')),
     dato('Te queda', lempiras(ventas - t.costo - t.mermas - t.gastos), 'Ya restados costo, mermas y ' + lempiras(t.gastos) + ' de gastos'),
-    dato('En la gaveta', lempiras(t.efectivo)), dato('Te deben', lempiras(pendiente), 'Todos los turnos')),
+    dato('En la gaveta', lempiras(t.efectivo)), dato('Te deben', lempiras(pendiente), 'Todos los turnos'), t.propinas ? dato('Propinas', lempiras(t.propinas), 'Son del personal: no cuentan como venta') : null),
     el('h2', {}, 'Qué pedir'), pedir.length ? el('ul', {class: 'pedir'}, pedir.map(([n, q]) => el('li', {}, n + ' — quedan ' + q))) : el('p', {class: 'vacio'}, 'Nada urgente.'),
     el('h2', {}, 'Ventas del turno'), grafica(t),
     el('h2', {}, 'Movimientos del turno'),
@@ -650,15 +943,23 @@ function grafica(turno) {
 }
 
 /* ---------- Armazón ---------- */
-const pantallas = {vender, ventas, inventario, compras, gastos, fiado, caja, resumen};
+const pantallas = {vender, mesas, ordenes, apartados, vencimientos, insumos, ventas, inventario, compras, gastos, fiado, caja, resumen};
 function guia() {
   const h = negocio.estado.hechos;
-  const pasos = [['venta', 'Cobra una venta', 'vender'], ['fiado', 'Vende algo al fiado', 'vender'], ['abono', 'Recibe un abono', 'fiado'], ['compra', 'Compra mercadería', 'compras'], ['cierre', 'Cierra la caja', 'caja']];
+  const pasos = [['venta', 'Cobra una venta', 'vender'], negocio.rubro.propio, ['fiado', 'Vende algo al fiado', 'vender'], ['abono', 'Recibe un abono', 'fiado'], ['compra', 'Compra mercadería', 'compras'], ['cierre', 'Cierra la caja', 'caja']];
   const listos = pasos.filter(p => h[p[0]]).length;
-  return el('section', {class: 'guia', 'aria-label': 'Recorrido sugerido'},
-    el('p', {}, el('strong', {}, 'Un día en 5 pasos'), ' · ' + listos + ' de 5'),
+  return el('details', {class: 'guia', open: guiaAbierta, ontoggle: e => { guiaAbierta = e.target.open; }},
+    el('summary', {}, el('strong', {}, 'Un día en ' + pasos.length + ' pasos'), ' · ' + listos + ' de ' + pasos.length),
     el('ol', {}, pasos.map(([k, t, v]) => el('li', {class: h[k] ? 'hecho' : ''}, el('a', {href: '#' + v}, t), h[k] ? el('span', {class: 'solo-lector'}, ' (hecho)') : null))),
-    listos === 5 ? el('p', {class: 'final'}, '¿Te serviría en tu negocio? ', el('a', {href: 'contacto.html'}, 'Cuéntanos qué le falta.')) : null);
+    listos === pasos.length ? el('p', {class: 'final'}, '¿Te serviría en tu negocio? ', el('a', {href: 'contacto.html'}, 'Cuéntanos qué le falta.')) : null);
+}
+/* En el teléfono se ven cuatro secciones y el resto queda en «Más». El número avisa lo pendiente. */
+function menu(vista) {
+  const pendientes = {mesas: abiertas('mesa').length, ordenes: abiertas('orden').length, apartados: abiertas('apartado').length, vencimientos: vencidos().length, insumos: negocio.estado.insumos.filter(x => x.n <= x.minimo).length};
+  const oculta = vistas.slice(4).find(v => v[0] === vista);
+  return el('nav', {class: 'menu-app' + (menuAbierto ? ' abierto' : ''), 'aria-label': 'Secciones del sistema'},
+    vistas.map(([v, t], i) => el('a', {href: '#' + v, class: i > 3 ? 'extra' : null, 'aria-current': v === vista ? 'page' : false}, t, pendientes[v] ? el('b', {class: 'globo'}, String(pendientes[v])) : null)),
+    boton((oculta ? oculta[1] : 'Más') + (menuAbierto ? ' ▴' : ' ▾'), () => { menuAbierto = !menuAbierto; pintar('mas'); }, {id: 'mas', class: 'mas' + (oculta ? ' activa' : ''), 'aria-expanded': String(menuAbierto)}));
 }
 
 function pintar(foco) {
@@ -668,21 +969,21 @@ function pintar(foco) {
   raiz.replaceChildren(
     el('header', {class: 'barra'},
       el('a', {href: 'index.html', class: 'marca'}, 'LEGACY'),
-      el('p', {}, el('strong', {}, negocio.rubro.negocio), el('span', {}, cerrado ? ' · Caja cerrada' : ' · Caja abierta')),
-      boton(conSonido() ? '🔔 Sonido' : '🔕 Silencio', () => {
+      el('p', {}, el('strong', {}, negocio.rubro.negocio), el('span', {class: 'largo'}, ' · '), el('span', {}, cerrado ? 'Caja cerrada' : 'Caja abierta')),
+      boton([conSonido() ? '🔔' : '🔕', el('span', {class: 'largo'}, conSonido() ? ' Sonido' : ' Silencio')], () => {
         try { sessionStorage.setItem('legacy.sonido', conSonido() ? 'no' : 'si'); } catch { /* sin almacenamiento */ }
         campana();
         pintar('sonido');
-      }, {id: 'sonido', 'aria-pressed': String(conSonido())}),
-      boton('Cambiar rubro', () => { location.href = 'demo.html'; }),
-      boton('Empezar de cero', () => {
+      }, {id: 'sonido', 'aria-label': 'Sonido', 'aria-pressed': String(conSonido())}),
+      boton([el('span', {class: 'largo'}, 'Cambiar rubro'), el('span', {class: 'corto'}, 'Rubros')], () => { location.href = 'demo.html'; }),
+      boton([el('span', {class: 'largo'}, 'Empezar de cero'), el('span', {class: 'corto'}, 'Reiniciar')], () => {
         if (confirm('Se borran las ventas de práctica de este rubro. ¿Continuar?')) reiniciarDemo('Práctica reiniciada', 'Tienes otra hora completa.');
       })),
-    el('p', {class: 'practica'}, 'Demo · se borra en ', el('b', {id: 'cuenta-atras'}, cronometro(restante())), ' · Datos inventados · SIN VALIDEZ FISCAL'),
-    el('nav', {class: 'menu-app', 'aria-label': 'Secciones del sistema'}, vistas.map(([v, t]) => el('a', {href: '#' + v, 'aria-current': v === vista ? 'page' : false}, t))),
+    el('p', {class: 'practica'}, 'Demo · ', el('span', {class: 'largo'}, 'se borra en '), el('b', {id: 'cuenta-atras'}, cronometro(restante())), ' · Datos inventados · SIN VALIDEZ FISCAL'),
+    menu(vista),
     el('main', {id: 'contenido'},
       guia(),
-      el('h1', {}, vistas.find(v => v[0] === vista)[1]),
+      el('h1', {class: vista === 'vender' ? 'solo-lector' : null}, vistas.find(v => v[0] === vista)[1]),
       el('p', {class: 'aviso' + (mensaje?.error ? ' error' : ''), role: 'status'}, mensaje?.texto || negocio.aviso || ''),
       cerrado && vista !== 'caja' && vista !== 'resumen' ? el('p', {class: 'aviso error'}, 'La caja está cerrada. ', el('a', {href: '#caja'}, 'Abrirla')) : null,
       pantallas[vista]()));
@@ -696,7 +997,7 @@ function elegir() {
       el('h1', {}, '¿Qué negocio quieres atender hoy?'),
       el('p', {}, 'Elige tu rubro y entra a una tienda con productos, precios en lempiras y todo listo. Sin registro. Se borra sola en 1 hora.'),
       el('div', {class: 'rejilla'}, Object.entries(RUBROS).map(([id, r]) => el('a', {class: 'tarjeta rubro', href: 'demo.html?rubro=' + id},
-        el('img', {src: id + '.jpg', alt: '', width: 547, height: 303}), el('h2', {}, r.nombre), el('p', {}, r.productos.slice(0, 3).map(p => p[0]).join(' · ')), el('span', {}, 'Entrar →'))),
+        el('img', {src: id + '.jpg', alt: '', width: 547, height: 303}), el('h2', {}, r.nombre), el('p', {}, r.resumen), el('span', {}, 'Entrar →'))),
         document.body.dataset.transporte === 'si' && el('a', {class: 'tarjeta rubro', href: 'transporte.html'},
           el('img', {src: 'transporte.jpg', alt: '', width: 547, height: 303}), el('h2', {}, 'Transporte'), el('p', {}, 'Viajes · Cotizaciones · Factura'), el('span', {}, 'Entrar →')))));
 }
@@ -704,9 +1005,11 @@ function elegir() {
 const pedido = new URLSearchParams(location.search).get('rubro');
 if (Object.hasOwn(RUBROS, pedido)) {
   negocio = crearNegocio(pedido);
-  window.addEventListener('hashchange', () => { mensaje = null; pintar(); });
+  const propia = {mesas: 'Mesas', ordenes: 'Órdenes', apartados: 'Apartados', vencimientos: 'Lotes', insumos: 'Insumos'}[negocio.rubro.propio[2]];
+  if (propia) vistas.splice(1, 0, [negocio.rubro.propio[2], propia]);
+  window.addEventListener('hashchange', () => { mensaje = null; menuAbierto = false; pintar(); });
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
   if (!restante()) reiniciarDemo('Se cumplió la hora', 'La demo se borró y empezó de nuevo.');
-  else { pintar(); avisar('Tu demo está lista', negocio.rubro.negocio + ' · productos ya cargados'); }
+  else pintar();
   setInterval(tic, 1000);
 } else elegir();

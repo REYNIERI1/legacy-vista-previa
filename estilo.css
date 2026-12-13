@@ -442,3 +442,105 @@ small.mal{display:block;margin-bottom:8px;font-weight:700}
 @media (min-width:621px) and (max-width:999px){.sistema .menu-app{flex-wrap:wrap}}
 .pendiente{margin:18px 0 0;background:#fdf2d8;border-radius:12px;padding:14px 18px}
 .foto.otro{background:linear-gradient(150deg,#1b4059,var(--noche))}
+
+/* ===== Mesas, órdenes, apartados, tallas y lotes ===== */
+.ventana.chica{width:min(420px,100% - 20px)}.ventana.media{width:min(560px,100% - 20px)}
+.tallas{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px;padding:18px}
+.tallas button{flex-direction:column;min-height:68px}
+.tallas small{color:var(--gris);font-weight:500}
+.paso .medida{width:auto;padding:0 10px;white-space:nowrap}
+.destino{background:#fdf2d8;border-radius:12px;padding:10px 14px;margin:0 0 10px}
+.mesas{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-bottom:26px}
+.mesa{flex-direction:column;min-height:104px;border-radius:18px;gap:2px;border-width:2px}
+.mesa span{font-weight:800}.mesa small{font-weight:500;color:var(--gris)}
+.mesa.ocupada{background:var(--verde-suave);border-color:var(--verde)}
+.mesa.cocinando{background:#fdf2d8;border-color:var(--oro)}.mesa.cocinando small{color:#7a5300}
+.comanda{border-top:6px solid var(--oro);display:flex;flex-direction:column}
+.comanda header{display:flex;justify-content:space-between;gap:10px;font-size:1.1rem}
+.comanda small{color:var(--gris)}
+.comanda ul{list-style:none;margin:8px 0;padding:0;font-size:1.05rem}
+.comanda button{margin-top:auto}
+.comanda.cancela{border-color:var(--rojo)}.comanda.cancela ul{text-decoration:line-through}
+.comanda .mal{font-weight:800;margin:6px 0 0}
+.nota-cocina{background:#fdf2d8;border-radius:8px;padding:6px 10px;font-weight:700}
+.orden{display:flex;flex-direction:column}.orden p{margin-bottom:.4em}.orden h2{margin-bottom:.2em}.orden>button{margin-top:auto}
+.detalle{padding:16px 18px}
+.etiqueta.grave{background:var(--rojo);color:#fff}
+.propina{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.propina span{font-weight:700;margin-right:auto}
+.propina button{padding:4px 12px}
+.propina button[aria-pressed=true]{background:var(--petroleo);border-color:var(--petroleo);color:#fff}
+.acciones-cuenta{grid-template-columns:repeat(auto-fit,minmax(82px,1fr))}
+.globo{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;margin-left:6px;border-radius:99px;background:var(--oro);color:var(--noche);font-size:.75rem;line-height:1}
+.menu-app a[aria-current] .globo{background:var(--noche);color:#fff}
+.menu-app .mas{display:none}
+
+.corto{display:none}
+details.guia summary{cursor:pointer;min-height:32px;display:flex;align-items:center;gap:.3em}
+details.guia summary::after{content:"▾";margin-left:auto}
+details.guia[open] summary::after{content:"▴"}
+.barra a:not(.marca){min-height:44px;display:inline-flex;align-items:center}
+@media (max-width:620px){
+.largo{display:none!important}
+.corto{display:inline}
+.sistema .barra{padding:6px 12px;flex-wrap:nowrap}
+.sistema .barra .marca{margin:0}
+.sistema .barra p{order:0;width:auto;flex:1;min-width:0;font-size:.82rem;line-height:1.2}
+.sistema .barra p strong,.sistema .barra p span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sistema .practica{font-size:.76rem;padding-block:3px}
+.sistema .menu-app{grid-template-columns:repeat(5,1fr);position:sticky;top:0;z-index:4;gap:2px;padding:4px 6px}
+.sistema .menu-app a,.sistema .menu-app .mas{font-size:.8rem;padding-inline:1px;min-width:0;letter-spacing:-.01em}
+.sistema .menu-app .mas{display:inline-flex;border:0;background:none;color:inherit}
+.sistema .menu-app .mas.activa{background:var(--petroleo);color:#fff}
+.sistema .menu-app .extra{display:none}
+.sistema .menu-app.abierto .extra{display:flex;justify-content:center;background:var(--crema);order:2}
+.globo{min-width:16px;height:16px;font-size:.66rem;margin-left:2px;padding:0 3px}
+details.guia{padding:4px 14px;margin-bottom:10px}
+.mesas{grid-template-columns:repeat(2,1fr)}
+.cabecera nav a{font-size:.84rem;padding-inline:6px}
+}
+
+.ficha div:last-child{font-weight:400;font-size:inherit}.ficha dd{white-space:normal;text-align:right;overflow-wrap:anywhere}
+.rejilla.comandas{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}
+@media (max-width:620px){
+.corto{display:inline}
+.sistema .barra .marca{font-size:0;gap:0}
+.sistema .barra button{padding:0 9px;font-size:.82rem}
+.sistema .practica{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.7rem;letter-spacing:-.01em}
+.propina{flex-wrap:nowrap;gap:5px}.propina button{padding:4px 8px}
+.sistema .tabla tr{display:grid;grid-template-columns:1fr 1fr;padding:10px 6px}
+.sistema .tabla td{display:block;text-align:left;padding:3px 8px;min-width:0;overflow-wrap:anywhere}
+.sistema .tabla td::before{display:block;font-size:.76rem}
+.sistema .tabla td:first-child{grid-column:1/-1;font-weight:700}
+.sistema .tabla td:first-child::before,.sistema .tabla td[data-t=""]::before,.sistema .tabla td:empty{display:none}
+.sistema .tabla td[data-t=""]{grid-column:1/-1;padding-top:6px}
+.sistema .tabla td small{font-weight:400}
+.sistema .tabla td .botones{margin:0;justify-content:flex-start}
+.sistema .recibo td{display:table-cell}
+}
+@media (max-width:620px){
+.sistema .menu-app{grid-template-columns:repeat(5,minmax(0,1fr))}
+.sistema .menu-app a{position:relative}
+.sistema .menu-app .globo{position:absolute;top:1px;right:1px}
+.cabecera nav a{font-size:.8rem;padding-inline:5px}
+.cabecera nav a.boton{font-size:.88rem;padding-inline:12px}
+}
+@media (max-width:350px){
+.sistema .menu-app a,.sistema .menu-app .mas{font-size:.74rem;letter-spacing:-.03em}
+.etiqueta{padding-inline:9px;font-size:.8rem}
+}
+
+/* ===== Manuales ===== */
+.instrucciones{list-style:none;counter-reset:paso;padding:0;margin:0;display:grid;gap:26px}
+.instrucciones li{counter-increment:paso;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:30px;align-items:center;background:#fff;border:1px solid var(--linea);border-radius:22px;padding:26px 30px;box-shadow:var(--sombra)}
+.instrucciones h2::before{content:counter(paso);display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--petroleo);color:var(--oro);font-size:1.1rem;margin-bottom:12px}
+.instrucciones h2{font-size:1.4rem}
+.instrucciones img{border:7px solid #0b1116;border-radius:26px;width:100%;height:auto}
+.instrucciones p:last-child{margin:0}
+@media (max-width:760px){.instrucciones li{grid-template-columns:minmax(0,1fr);padding:20px}.instrucciones img{max-width:280px;margin-inline:auto}}
+
+.gaveta div:last-child{font-size:inherit;font-weight:400;color:var(--gris)}
+.gaveta .suma{font-size:1.15rem;font-weight:800;color:var(--petroleo)}
+@media (max-width:860px){.cuenta #cobrar{display:none}}
+.guia li{position:relative}
+.acciones>a:not(.boton),.pie nav a{min-height:44px;min-width:44px;display:inline-flex;align-items:center}
