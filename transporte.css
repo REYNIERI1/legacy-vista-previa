@@ -225,3 +225,4 @@ textarea{display:block;width:100%;font:inherit;font-weight:400;margin-top:3px;pa
 .enlace{border:0;background:transparent;color:var(--gris);min-height:36px}
 .datos>.ancho{grid-column:1/-1;margin:0}
 .datos .nota b{color:var(--tinta)}
+@media (min-width:621px) and (max-width:999px){.menu-app{flex-wrap:wrap}}
